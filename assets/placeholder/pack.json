@@ -1,0 +1,347 @@
+{
+  "format": 1,
+  "name": "Placeholder",
+  "credit": "Placeholder drawing made for Sidekick",
+  "license": "MIT",
+  "height": 320,
+  "faces": "right",
+  "clips": {
+    "idle": {
+      "sheet": "idle.png",
+      "cell": [
+        384,
+        384
+      ],
+      "columns": 4,
+      "frames": 8,
+      "fps": 8,
+      "loop": true,
+      "anchor": [
+        192,
+        368
+      ],
+      "head": [
+        102,
+        49,
+        180,
+        130
+      ]
+    },
+    "walk": {
+      "sheet": "walk.png",
+      "cell": [
+        384,
+        384
+      ],
+      "columns": 4,
+      "frames": 8,
+      "fps": 12,
+      "loop": true,
+      "anchor": [
+        192,
+        368
+      ],
+      "head": [
+        102,
+        55,
+        180,
+        130
+      ],
+      "stride": 104
+    },
+    "sit": {
+      "sheet": "sit.png",
+      "cell": [
+        384,
+        384
+      ],
+      "columns": 4,
+      "frames": 8,
+      "fps": 6,
+      "loop": true,
+      "anchor": [
+        192,
+        368
+      ],
+      "head": [
+        102,
+        137,
+        180,
+        130
+      ]
+    },
+    "sleep": {
+      "sheet": "sleep.png",
+      "cell": [
+        384,
+        384
+      ],
+      "columns": 4,
+      "frames": 8,
+      "fps": 4,
+      "loop": true,
+      "anchor": [
+        192,
+        368
+      ],
+      "head": [
+        102,
+        215,
+        180,
+        130
+      ]
+    },
+    "happy": {
+      "sheet": "happy.png",
+      "cell": [
+        384,
+        384
+      ],
+      "columns": 4,
+      "frames": 8,
+      "fps": 12,
+      "loop": false,
+      "anchor": [
+        192,
+        368
+      ],
+      "head": [
+        102,
+        52,
+        180,
+        130
+      ]
+    },
+    "held": {
+      "sheet": "held.png",
+      "cell": [
+        384,
+        384
+      ],
+      "columns": 4,
+      "frames": 8,
+      "fps": 8,
+      "loop": true,
+      "anchor": [
+        192,
+        70
+      ],
+      "head": [
+        95,
+        48,
+        180,
+        130
+      ]
+    },
+    "fall": {
+      "sheet": "fall.png",
+      "cell": [
+        384,
+        384
+      ],
+      "columns": 2,
+      "frames": 2,
+      "fps": 8,
+      "loop": true,
+      "anchor": [
+        192,
+        368
+      ],
+      "head": [
+        102,
+        48,
+        180,
+        130
+      ]
+    },
+    "land": {
+      "sheet": "land.png",
+      "cell": [
+        384,
+        384
+      ],
+      "columns": 4,
+      "frames": 6,
+      "fps": 12,
+      "loop": false,
+      "anchor": [
+        192,
+        368
+      ],
+      "head": [
+        102,
+        48,
+        180,
+        130
+      ]
+    },
+    "blink": {
+      "sheet": "blink.png",
+      "cell": [
+        384,
+        384
+      ],
+      "columns": 4,
+      "frames": 4,
+      "fps": 12,
+      "loop": false,
+      "anchor": [
+        192,
+        368
+      ],
+      "head": [
+        102,
+        48,
+        180,
+        130
+      ]
+    },
+    "look": {
+      "sheet": "look.png",
+      "cell": [
+        384,
+        384
+      ],
+      "columns": 4,
+      "frames": 8,
+      "fps": 6,
+      "loop": false,
+      "anchor": [
+        192,
+        368
+      ],
+      "head": [
+        102,
+        49,
+        180,
+        130
+      ]
+    },
+    "wake": {
+      "sheet": "wake.png",
+      "cell": [
+        384,
+        384
+      ],
+      "columns": 4,
+      "frames": 6,
+      "fps": 8,
+      "loop": false,
+      "anchor": [
+        192,
+        368
+      ],
+      "head": [
+        102,
+        48,
+        180,
+        130
+      ]
+    },
+    "wave": {
+      "sheet": "wave.png",
+      "cell": [
+        384,
+        384
+      ],
+      "columns": 4,
+      "frames": 10,
+      "fps": 10,
+      "loop": false,
+      "anchor": [
+        192,
+        368
+      ],
+      "head": [
+        102,
+        48,
+        180,
+        130
+      ]
+    },
+    "annoyed": {
+      "sheet": "annoyed.png",
+      "cell": [
+        384,
+        384
+      ],
+      "columns": 4,
+      "frames": 8,
+      "fps": 10,
+      "loop": false,
+      "anchor": [
+        192,
+        368
+      ],
+      "head": [
+        96,
+        48,
+        180,
+        130
+      ]
+    },
+    "headphones": {
+      "sheet": "headphones.png",
+      "cell": [
+        384,
+        384
+      ],
+      "columns": 4,
+      "frames": 8,
+      "fps": 12,
+      "loop": false,
+      "anchor": [
+        192,
+        368
+      ],
+      "head": [
+        102,
+        51,
+        180,
+        130
+      ]
+    },
+    "listen": {
+      "sheet": "listen.png",
+      "cell": [
+        384,
+        384
+      ],
+      "columns": 4,
+      "frames": 12,
+      "fps": 12,
+      "loop": true,
+      "anchor": [
+        192,
+        368
+      ],
+      "head": [
+        102,
+        51,
+        180,
+        130
+      ]
+    },
+    "dance": {
+      "sheet": "dance.png",
+      "cell": [
+        384,
+        384
+      ],
+      "columns": 4,
+      "frames": 12,
+      "fps": 12,
+      "loop": true,
+      "anchor": [
+        192,
+        368
+      ],
+      "head": [
+        90,
+        57,
+        180,
+        130
+      ]
+    }
+  }
+}

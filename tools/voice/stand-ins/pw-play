@@ -1,0 +1,35 @@
+#!/usr/bin/env python3
+"""A loudspeaker that is a file: $STAND_INS/speaker.raw, mono s16, its rate in speaker.rate.
+
+Takes sound no faster than a real one would. Notes in $STAND_INS/log when the first sound came, how
+often it ran dry, and when all was played."""
+import os, sys, time
+
+folder = os.environ["STAND_INS"]
+assert {"--raw", "--channels=1", "--format=s16", "-"} <= set(sys.argv), sys.argv
+rate = next(int(arg.split("=")[1]) for arg in sys.argv if arg.startswith("--rate="))
+
+
+def note(what):
+    with open(f"{folder}/log", "a") as log:
+        print(what, time.monotonic(), os.getpid(), file=log)
+
+
+note("play-open")
+open(f"{folder}/speaker.rate", "w").write(str(rate))
+chunk = rate // 50 * 2  # 20 ms
+until, first = 0, True
+with open(f"{folder}/speaker.raw", "wb") as out:
+    while piece := sys.stdin.buffer.read(chunk):
+        now = time.monotonic()
+        if first:
+            note("play-first")
+        elif now > until + 0.1:  # it has 100 ms in store
+            note("play-dry")
+        first = False
+        until = max(until, now) + len(piece) / 2 / rate
+        out.write(piece)
+        out.flush()
+        time.sleep(max(0, until - 0.1 - time.monotonic()))
+time.sleep(max(0, until - time.monotonic()))
+note("play-over")

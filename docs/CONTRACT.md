@@ -1,0 +1,315 @@
+# Shared contract
+
+The parts of Sidekick meet here. Change this file first if a shared detail has to change.
+
+## Character folder
+
+`assets/<name>/` holds `pack.json` and one PNG sheet per clip. The app knows no character by name.
+
+```json
+{
+  "format": 1,
+  "name": "Placeholder",
+  "credit": "text shown by --version and --check",
+  "license": "short licence name",
+  "height": 320,
+  "faces": "right",
+  "clips": {
+    "idle": {
+      "sheet": "idle.png",
+      "cell": [384, 384],
+      "columns": 4,
+      "frames": 8,
+      "fps": 8,
+      "loop": true,
+      "anchor": [192, 368],
+      "head": [112, 48, 160, 140]
+    }
+  }
+}
+```
+
+- All numbers are sheet pixels. Sheets are 8-bit RGBA PNG, straight alpha, transparent background.
+- `height`: feet to top of the head, standing. The app scales everything by `wanted height / height`.
+  Real art is rendered at 320, twice the default size of 160.
+- `faces`: the way she looks in the sheets. The app mirrors for the other way.
+- Frames fill the sheet left to right, then top to bottom. `cell` may differ per clip.
+- `anchor`: the point put on her position. For ground clips it is on the floor between the feet
+  (or under the seat). For `held` it is the point that hangs from the pointer.
+- `head`: x, y, width, height of the head in the cell: the petting area.
+- No visible pixel may touch the edge of its cell.
+- Paths are plain file names inside the folder.
+
+| Clip | Loops | Needed | Without it |
+|---|---|---|---|
+| `idle` | yes | yes | |
+| `walk` | yes | yes | |
+| `sit` | yes | yes | |
+| `sleep` | yes | yes | |
+| `happy` | no | yes | |
+| `held` | yes | yes | |
+| `fall` | yes | yes | |
+| `land` | no | yes | |
+| `blink` | no | no | `idle` |
+| `look` | no | no | `idle` |
+| `wake` | no | no | `idle` |
+| `wave` | no | no | `happy` |
+| `annoyed` | no | no | `idle` |
+| `headphones` | no | no | `idle` |
+| `listen` | yes | no | `idle` |
+| `dance` | yes | no | `listen` |
+| `sulk` | yes | no | `sit` |
+
+`walk` may carry `"stride": px`: how far she moves in one loop, so her feet don't slide.
+
+## Desktop interface (`src/desktop/mod.rs`)
+
+Coordinates are logical pixels from the top left of the area she may use (panels excluded where the
+system says so). The backend handles scaling.
+
+```rust
+pub enum Button { Left, Right, Other }
+
+pub enum Event {
+    /// The usable area changed (also sent once at the start).
+    Area { width: f64, height: f64, scale: f64 },
+    Down { button: Button, x: f64, y: f64 },
+    Move { x: f64, y: f64 },
+    Up { button: Button, x: f64, y: f64 },
+    /// The pointer left everything that is drawn. Not a sign of the user.
+    Leave,
+    /// The user left, or came back.
+    Away,
+    Back,
+    /// Only between `type_here(true)` and `type_here(false)`.
+    Key(Key),
+    /// The wheel turned over her or what is around her, in logical pixels: down is positive.
+    Scroll { by: f64 },
+    /// The keyboard went to another window.
+    Unfocused,
+    Closed,
+}
+
+/// `Event` stays `Copy`: composed text comes as several `Char`s.
+pub enum Key {
+    Char(char), Enter, NewLine, Escape, Backspace, BackWord, Delete, DeleteWord,
+    Left, Right, WordLeft, WordRight, Up, Down, Home, End, PageUp, PageDown, ClearAll,
+}
+
+/// One picture, premultiplied, 4 bytes a pixel in B, G, R, A order, in device pixels.
+pub struct Sprite { pub width: u32, pub height: u32, pub pixels: Vec<u8> }
+
+pub trait Desktop {
+    /// Show `sprite` with its top left corner at (x, y). Clicks count only where it is visible.
+    fn show(&mut self, sprite: &std::rc::Rc<Sprite>, x: f64, y: f64) -> anyhow::Result<()>;
+    fn hide(&mut self) -> anyhow::Result<()>;
+    /// Wait for events, at most `timeout`. While a button is held, moves outside her count too.
+    fn wait(&mut self, timeout: std::time::Duration) -> anyhow::Result<Vec<Event>>;
+    /// Change how long the user has to be idle before `Away`.
+    fn nap_after(&mut self, limit: std::time::Duration);
+    /// Take the keyboard, or give it back. She takes it only while her chat is open.
+    fn type_here(&mut self, on: bool) -> anyhow::Result<()>;
+}
+```
+
+Keys follow the user's layout, with dead keys and Compose. They repeat as the desktop says. Enter is `Enter`;
+Shift+Enter and Ctrl+Enter are `NewLine`; Ctrl+Backspace is `BackWord`; Ctrl+U is `ClearAll`; Ctrl or Alt with
+other letters gives nothing. Without `type_here` no key ever reaches the app. A click in another window takes the
+keyboard away: `Unfocused`. A click on her chat takes it back.
+
+The backend is chosen by what the running system offers, never by the desktop's name.
+
+## Around her (`src/overlay.rs`) and from outside (`src/message.rs`, `src/control.rs`, `src/lock.rs`)
+
+The bubble, menu and hearts are drawn into the same picture as her, so the backends know nothing of
+them. Other threads reach the main loop only through `message::Post`. The types are in those files.
+
+## Command line
+
+| Option | Meaning |
+|---|---|
+| `--pack DIR` | character folder |
+| `--height PX` | 96 to 320, default 160 |
+| `--backend auto\|wayland\|x11` | default `auto` |
+| `--check [DIR]` | validate a character folder and exit (non-zero if bad) |
+| `--version` | version, then the pack's credit line |
+| `--nap-after SECONDS` | default 600 |
+| `--seed N` | repeatable behaviour |
+| `--still` | never start walking, sitting or napping unasked (for tests) |
+| `--log` | one JSON object a line on stdout, below |
+| `--allow-multiple` | run even if another copy is running in this session |
+
+With `--still` she naps only if `--nap-after` is given too.
+
+### Commands to a running Sidekick
+
+| Command | Meaning |
+|---|---|
+| `sidekick say [--from NAME] [--key KEY] [--for SECONDS] TEXT...` | she shows it in a bubble; `-` reads the text from stdin; `--for 0` stays until clicked |
+| `sidekick unsay KEY` | takes that note back |
+| `sidekick hide`, `sidekick show` | |
+| `sidekick quiet [MINUTES\|off]` | hold notes, default 60 minutes |
+| `sidekick quit` | |
+| `sidekick hook opencode` | reads what our OpenCode plugin sends on stdin; see below |
+| `sidekick hook claude` | reads a Claude Code hook's JSON on stdin; see below |
+
+They exit 0 when she took it, 1 when she isn't running, 2 when the command is wrong.
+
+Socket: `$XDG_RUNTIME_DIR/<session>.sock` (`/run/user/UID` when unset), `<session>` as in
+`control::session()`. Without `WAYLAND_DISPLAY` and `DISPLAY`, as in a cron job, the command takes
+the only socket of this user there is. One JSON object a line each way:
+
+```json
+{"cmd":"say","text":"build finished","from":"make","key":"build","seconds":10}
+{"ok":true}
+{"ok":false,"error":"text is empty"}
+```
+
+Text is plain: control characters go, except line breaks; longer than `MAX_TEXT` ends in "…".
+
+**Hooks never get in the way.** `sidekick hook` prints nothing, always exits 0 and gives up
+after a fraction of a second, whether or not she runs. (A wrong agent name is the one exception.) It passes on what happened and the name of the
+project folder, never what was typed, answered or run.
+
+## Notes
+
+- One bubble at a time, oldest first. A note with the same key replaces the old one, shown or waiting.
+- Notes wait while she is hidden, held quiet, asleep, or the user is away or has the screen locked.
+  After an hour of waiting a note is dropped.
+- A click on the bubble closes it.
+- Around a bubble: she gets up, walks at most 2.5 seconds towards the middle half of the screen if she
+  is outside it, then waves and the bubble opens. She stays there while it is open.
+
+## Menu
+
+A right click on her opens it, another one closes it, as does choosing (except the size buttons),
+clicking her, or 1.5 seconds with the pointer off everything drawn. She stands still meanwhile and no
+bubble is shown.
+
+Items: hide, quiet (or end it), smaller, larger, quit.
+
+## Music
+
+While a media player on this computer plays (MPRIS, any player), she puts headphones on and listens.
+Now and then she dances for a while. Little notes drift up beside her head.
+
+- `headphones`: from the first picture of `idle` to the first of `listen`: she puts them on. Played
+  backwards to take them off. `listen` and `dance` have them on in every picture, start from the same
+  pose, and loop.
+- She starts when music has played for 2 seconds and stops when it has been silent for 4, so that a
+  change of track or a skipped video doesn't matter. If she sits, she gets up for it; anything else she
+  finishes first.
+- Meanwhile she doesn't stroll, sit, blink or look about (`listen` has its own blinks). Everything
+  else goes on as always: notes, petting, dragging, naps, hiding, the menu. Afterwards she puts the
+  headphones on again if music still plays.
+- She dances for 8 to 20 seconds, every 30 to 90 (`calm`: 90 to 240, `lively`: 15 to 45). Not at night,
+  with `--still`, while a bubble or the menu is open.
+- Only whether something plays is read, never what. `playerctld` only repeats others and is skipped.
+- Settings: `music = true`, `music_ignore = ["name"]`: players whose MPRIS name contains it.
+
+## Attention
+
+If the user is there but doesn't touch her for a long time, she asks for attention.
+
+- After 60 minutes (`attention_minutes`) she waves. After a twelfth of that time, 5 minutes, she waves
+  again. After as long again she is `annoyed` once and then sulks: `sulk`, in a loop, on the spot.
+- She sulks until she is petted or touched in any other way, music plays, she is hidden, or she falls
+  asleep. Petting her then is as always: `happy`, with hearts. Notes are told as always; afterwards
+  she sulks on.
+- Touched means a click or a drag: the pointer may cross her by chance.
+- The time starts again whenever she is touched, a bubble is clicked, she wakes up or is called back,
+  and when music, the night or "do not disturb" ends.
+- Not at night, while held quiet, with music, with `--still`, or while the menu or a bubble is open.
+- Setting: `attention_minutes = 60`; 0: she never asks.
+
+## Alerts (`src/alerts.rs`)
+
+She tells about these in a bubble. Each has its own key, and is taken back when it is over.
+
+| Key | When | Text stays |
+|---|---|---|
+| `battery` | not charging, at 20 % and again at 10 % | the usual time; at 10 % until clicked |
+| `disk` | a disk with `/` or the home folder has less than 5 % free, at most 20 GB | until clicked |
+| `github` | a workflow run of the user's failed | the usual time |
+
+- Battery and disk are read once a minute from the system itself, without any service.
+- An alert comes once. It comes again only after the battery was charged, or a quarter more space than
+  the limit was free. Disks that can't be written to don't count.
+- GitHub is asked through the user's own `gh` program every 5 minutes, only for the notifications that
+  GitHub itself makes for failed runs. What was there when she started isn't told. Without `gh`, a login or
+  a network she stays silent. Nothing is marked as read.
+- Settings: `battery = true`, `disk = true`, `github = false` (it uses the network and the user's login).
+
+## Chat (`src/chat.rs`)
+
+She talks through the user's own OpenCode 2 server on this computer.
+
+- **Safety:** her session can't use any tool. The session and her own agent have two rules: `* * deny`, then
+  `read * ask`. The rules are read back before every message; if they aren't there, nothing is sent. Every permission
+  or question that comes up is turned down.
+- Why `read` asks instead of being denied: OpenCode's free models refuse a session whose `read` is fully denied, with
+  "Free usage limit reached" (anomalyco/opencode issue 51241). Files outside her folder also need `external_directory`,
+  which is denied, and a saved "always allow" never overrides a deny. Back to a plain deny once that is mended.
+- Her agent is defined in `opencode.json` in a folder of her own, `$XDG_DATA_HOME/sidekick/chat`, which she writes. That is
+  also the session's folder, so no project of the user's is read. The user's OpenCode settings are never changed.
+- Address and password come from `$XDG_STATE_HOME/opencode/service.json`, and only an address of this computer counts.
+  They are never logged. If no server answers she runs `opencode service start`.
+- `GET /api/event` tells of all sessions: it is open only while she waits for an answer, and what belongs to another
+  session is dropped unread.
+- What is said is never logged, `--log` included. It is kept by OpenCode, as all its sessions are.
+- She has one conversation at a time. Its id is in `$XDG_STATE_HOME/sidekick/chat.json`. "New chat" begins another.
+- The box: what the user last asked, her answer as it comes, and a line to type in. Enter sends. Escape stops an answer;
+  otherwise it closes the box and keeps the draft. The wheel and Page Up/Down scroll the answer.
+- While it is open she stands still beside it, thinking of nothing else: no notes, no strolls, no naps unless the user leaves.
+- An answer that comes when the box is closed is told as a note with the key `chat`.
+- Commands: `sidekick chat` opens or closes the box, `sidekick ask TEXT` opens it and asks, `sidekick chat new`.
+  Also a menu item, and a double click on her.
+- Settings: `chat = false` (messages leave the computer), `chat_model = ""`: "provider/model", else OpenCode's default.
+
+## Voice (`src/voice.rs`)
+
+She listens and speaks on this computer alone, through a helper process: `sidekick --voice-worker NAME PITCH`. The line
+protocol and the measurements are in [VOICE-PLAN.md](VOICE-PLAN.md).
+
+- **The microphone is open only while the box shows it.** `pw-record` (or `parec`) runs from `listen` until the pause after
+  speaking, `finish` or `cancel`, and dies with the helper, which dies with her. Closing the box, hiding, locking the
+  screen and leaving all cancel. The rigs check that the program is really gone.
+- Sound stays in memory, the helper leaves no core dumps, and its stderr is thrown away. Only the text goes to the chat.
+- The library is opened at run time from `$XDG_DATA_HOME/sidekick/voice`: she builds and runs without it. Its structs are
+  written by hand in `sherpa.rs`; `tools/voice/layout.c` prints the sizes a unit test compares them with. Another version
+  of the library needs both checked again.
+- `sidekick voice install` takes only files whose SHA-256 is built in.
+- The helper starts when it is needed and ends after two quiet minutes.
+- Beginning to talk stops an answer that is still coming, and her voice. Text heard while she is busy goes into the line.
+- Answers are read aloud only while the box is open, for `voice_replies`: spoken questions, all, or none.
+
+## Night
+
+Between `night = "22:00-07:00"` she strolls less, sits more and naps after half the usual time.
+
+## `--log` lines (the test rigs read these)
+
+```json
+{"event":"start","backend":"wayland","idle":"ext-idle-notify","area":[1920,1160],"scale":1.0}
+{"event":"state","t":12.3,"state":"walk","facing":"left","x":812.0,"y":1160.0,"box":[740,980,144,180],"head":[780,1000,70,60]}
+{"event":"input","t":12.9,"kind":"down","button":"left","x":801.0,"y":1022.0}
+{"event":"hidden","t":14.0}
+```
+
+```json
+{"event":"bubble","t":20.0,"open":true,"text":"build finished","from":"make","more":0,"box":[700,880,240,70]}
+{"event":"bubble","t":26.0,"open":false}
+{"event":"menu","t":30.0,"open":true,"items":{"hide":[700,800,200,30],"quiet":[700,830,200,30]}}
+{"event":"menu","t":33.0,"open":false}
+{"event":"height","t":31.0,"height":180}
+{"event":"chat","t":40.0,"open":true,"turn":"thinking","ear":"off","speaking":false,"box":[640,700,348,130],"spots":{"new":[850,706,80,24],"close":[950,706,24,24]}}
+{"event":"chat","t":49.0,"open":false}
+```
+
+`state` is written on every state change and at most twice a second while she moves. `x`, `y` is her
+anchor; `box` is the visible part of her and `head` her petting area, both x, y, width, height in the
+same coordinates. States are the clip names plus `thrown`.
+`idle` in the first line is `ext-idle-notify`, `screensaver` or `touch` (time since she was last
+touched). `chat` is written when the box opens or closes and when `turn` changes, or `ear` (`off`, `opening`, `open`,
+`thinking`) or `speaking`. `turn` is `none`, `thinking`,
+`answering`, `done` or `failed`. Notes with the key `chat` are logged without their text. `input` is written when a button goes `down` or `up`.

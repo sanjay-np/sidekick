@@ -1,0 +1,12 @@
+rounded = 0
+border_width = 0
+background_color = #204060 100
+panel_items = C
+panel_size = 100% 40
+panel_position = bottom center horizontal
+panel_background_id = 1
+panel_dock = 0
+panel_layer = normal
+strut_policy = follow_size
+time1_format = %H:%M
+clock_font_color = #ffffff 100

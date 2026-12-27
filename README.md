@@ -1,0 +1,229 @@
+# Sidekick
+
+A small chibi companion who lives along the bottom of your screen. She looks around, strolls, sits
+down, naps while you're away, waves when you come back and listens to your music with you. Works on
+Linux, on Wayland and X11, with no particular desktop needed.
+
+She is **Unity-chan**, © Unity Technologies Japan/UCL. This is an unofficial fan project: it is not
+made, sold or endorsed by Unity Technologies Japan.
+
+## Playing with her
+
+| Do this | She does this |
+|---|---|
+| Click her head | hops happily |
+| Click her several times quickly | gets annoyed |
+| Drag her, let go or throw her | dangles, falls, lands |
+| Right-click her | opens her menu: talk, hide, do not disturb, size, quit |
+| Double-click her body | opens the chat, if it is switched on |
+| Leave for 10 minutes, or lock the screen | naps; wakes and waves when you return |
+| Play music or a video | puts headphones on, listens, dances now and then |
+| Ignore her for an hour | waves twice, then sulks until you pet her or play music |
+
+At night she strolls less, sits more and naps sooner. Clicks beside her go to whatever is behind.
+
+For the music she asks your media players (MPRIS) only whether they play, never what.
+
+## Let her tell you things
+
+Any program can have her say something:
+
+```sh
+make; sidekick say "build finished"
+sleep 240; sidekick say --from Kitchen "tea's ready"
+```
+
+She waves and shows it in a bubble; click the bubble to close it. If you are away, she keeps it until
+you come back.
+
+| Command | |
+|---|---|
+| `sidekick say TEXT...` | `-` reads the text from stdin |
+| `sidekick say --for SECONDS ...` | how long it stays; `0` until you click it |
+| `sidekick say --key NAME ...` | a later note with the same key replaces this one |
+| `sidekick unsay NAME` | takes the note with that key back |
+| `sidekick quiet 30`, `sidekick quiet off` | holds notes for 30 minutes, or no longer |
+| `sidekick hide`, `sidekick show`, `sidekick quit` | |
+
+### Coding agents
+
+She can tell you when a coding agent needs your OK, and when a turn of more than 30 seconds is done.
+She learns only what happened, the session's id and the name of the project's folder, never what was
+typed, answered or run.
+
+**OpenCode 2:** copy the plugin and restart OpenCode.
+
+```sh
+mkdir -p ~/.config/opencode/plugins
+cp packaging/opencode-sidekick.js ~/.config/opencode/plugins/
+opencode service restart
+```
+
+**Claude Code:** merge the `hooks` from [packaging/claude-hooks.json](packaging/claude-hooks.json) into
+`~/.claude/settings.json`.
+
+To stop it, delete the plugin or those hooks.
+
+### Warnings
+
+She warns you when the battery runs low and when the disk with your system or home folder is nearly full.
+
+With `github = true` in her settings she also tells you when one of your GitHub Actions runs failed. She
+asks GitHub every 5 minutes through your own [`gh`](https://cli.github.com), so log in with `gh auth login`
+first. She only reads the notifications GitHub makes for you, so failed workflows must be switched on under
+Settings → Notifications → Actions there, for "On GitHub".
+
+## Talk to her
+
+With `chat = true` in her settings you can ask her things. She answers through your own
+[OpenCode 2](https://opencode.ai), which has to be installed; she starts its server if it isn't running.
+What you type goes to the model OpenCode uses, or to the one in `chat_model`.
+
+Open the box with a double click on her body, from her menu or with `sidekick chat`. The command opens and
+closes it, so it is the one to put on a key. In niri:
+
+```kdl
+Mod+S repeat=false { spawn "/home/YOU/.local/bin/sidekick" "chat"; }
+```
+
+| Key | |
+|---|---|
+| Enter, Shift+Enter | send; a new line |
+| Escape | stops an answer that is coming, otherwise closes the box |
+| Up, Down, Page Up, Page Down, the wheel | scroll the answer |
+
+If you close the box early, she tells you the answer in a bubble; click it to get back. `sidekick ask TEXT`
+asks from a terminal or a script, and `sidekick chat new` begins a new conversation.
+
+She can only talk: in her conversations every tool is denied but reading, which has to ask her first, and she
+always says no. (OpenCode's free models refuse a conversation without it.) She checks these rules before each
+message. She can't read your files, run commands or see your screen. The conversation is kept by OpenCode
+like any other of yours, under the folder `~/.local/share/sidekick/chat`.
+
+Pasting and input methods such as fcitx and ibus don't work in the box yet.
+
+### Talk aloud
+
+She can also listen and speak, in English. All of that happens on your computer: no sound leaves it or is
+saved, and only the written question goes to the model. You need PipeWire or PulseAudio, a 64-bit PC and 700 MB of
+free disk while installing, 322 MB afterwards.
+
+```sh
+sidekick voice install     # downloads 286 MB from the sherpa-onnx project
+```
+
+Then set `chat = true` and `voice = true` in her settings and restart her. `sidekick talk` opens the microphone;
+in niri:
+
+```kdl
+Mod+Shift+S repeat=false { spawn "/home/YOU/.local/bin/sidekick" "talk"; }
+```
+
+- Speak when the box says "Listening…". When you pause, she sends it; the same key or Enter sends it sooner, and
+  Escape forgets it. The microphone in the box does the same as the key.
+- The microphone is open only while the box shows it.
+- She reads her answers aloud if you spoke the question. Escape stops her voice, and so does closing the box.
+- `voice_name` chooses one of five voices and `voice_pitch` raises it by so many half tones.
+
+A helper process does the work. It needs up to 600 MB of memory, and is gone after two quiet minutes.
+`sidekick voice remove` deletes the download.
+
+## Install
+
+You need Rust 1.90 or newer and libxkbcommon with its development files (`libxkbcommon-dev` on Debian and
+Ubuntu, `libxkbcommon-devel` on Fedora; on Arch they come with `libxkbcommon`). In this folder:
+
+```sh
+tools/release.sh
+install -Dm755 target/release/sidekick ~/.local/bin/sidekick
+mkdir -p ~/.local/share/sidekick/assets
+cp -r assets/unity-chan ~/.local/share/sidekick/assets/
+mkdir -p ~/.local/share/applications
+sed "s#^Exec=.*#Exec=$HOME/.local/bin/sidekick#" packaging/sidekick.desktop > ~/.local/share/applications/sidekick.desktop
+```
+
+Then start her from your app menu, or run `~/.local/bin/sidekick`.
+
+**Start at login:** on most desktops this is enough:
+
+```sh
+mkdir -p ~/.config/autostart
+cp ~/.local/share/applications/sidekick.desktop ~/.config/autostart/
+```
+
+Window managers that ignore that folder have their own way, for example `exec ~/.local/bin/sidekick` in
+sway and i3. Use only one of the two.
+
+**Remove:** delete those files (also the one in `~/.config/autostart`), `~/.local/share/sidekick` and
+`~/.local/state/sidekick`.
+
+## Settings
+
+All optional, in `~/.config/sidekick/config.toml`:
+
+```toml
+height = 160             # 96 to 320
+activity = "normal"      # calm, normal or lively
+nap_after_seconds = 600
+hide_minutes = 60        # 0: until you call her back
+night = "22:00-07:00"    # quieter hours, or "off"
+agent_after_seconds = 30
+font = "Google Sans"     # for bubble and menu; the system's own if it isn't installed
+music = true             # listen along when a media player plays
+music_ignore = []        # players that don't count, such as ["firefox"]
+attention_minutes = 60   # without a click for so long, she asks for attention; 0: never
+battery = true           # warn at 20 % and 10 %
+disk = true              # warn when a disk is nearly full
+github = false           # tell when a workflow run of yours failed; see Warnings above
+chat = false             # talk to her through OpenCode; see Talk to her above
+chat_model = ""          # such as "opencode/some-model"; empty: OpenCode's own choice
+voice = false            # listen and speak; see Talk aloud above
+voice_name = 1           # 1 to 5
+voice_pitch = 0.0        # half tones higher, -6 to 6
+voice_replies = "spoken" # read answers aloud: spoken (questions), always or never
+pack = "/path/to/another/character"
+```
+
+The size you choose in her menu is remembered in `~/.local/state/sidekick` until you change `height`
+here.
+
+`sidekick --help` lists the command line options.
+
+## Where she runs
+
+She uses the Wayland layer-shell protocol where the desktop offers it, otherwise X11.
+
+| Desktop | Tested |
+|---|---|
+| niri | on a real computer: walking, sitting, dragging, throwing, hiding |
+| sway, labwc, KDE's KWin | in a container |
+| GNOME's Mutter, through XWayland | in a container; not the full GNOME Shell |
+| X11 with openbox, with and without picom | in a container |
+
+Other desktops with layer-shell, such as Hyprland and COSMIC, should work but haven't been tried.
+
+Known limits:
+
+- **GNOME:** she can't tell whether you are typing, so she naps 10 minutes after you last touched her.
+  She may also stay on top of fullscreen Wayland apps; right-click to hide her.
+- **Touchscreens** don't work on Wayland yet.
+- A Wayland desktop with neither layer-shell nor XWayland can't show her.
+- Several real monitors haven't been tested.
+
+## Your own character
+
+A character is a folder with a `pack.json` and one picture sheet per animation. The format is in
+[docs/CONTRACT.md](docs/CONTRACT.md). `sidekick --check FOLDER` tells you what's wrong with one, and
+`sidekick --pack FOLDER` runs it. Only share characters you have permission to use.
+
+## Licences
+
+- **Code:** MIT, see [LICENSE](LICENSE).
+- **What `sidekick voice install` downloads** isn't part of her: sherpa-onnx (Apache 2.0), Moonshine and Silero VAD
+  (MIT), and Supertonic 3 (OpenRAIL-M, which forbids harmful uses). Their licences are kept beside them.
+- **Unity-chan's pictures** (`assets/unity-chan`): the Unity-chan License 3.0, in
+  [assets/unity-chan/License](assets/unity-chan/License). If you pass them on, keep that folder and the
+  line `© Unity Technologies Japan/UCL`. **They must not be used as training data or input for AI image
+  generation.**
+- The pictures were rendered in Blender from the official SD Unity-chan 3D model, which isn't included.
+  [tools/avatar/SOURCES.md](tools/avatar/SOURCES.md) says where to get it and how to rebuild them.

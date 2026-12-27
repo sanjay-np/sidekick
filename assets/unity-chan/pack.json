@@ -1,0 +1,368 @@
+{
+  "format": 1,
+  "name": "Unity-chan",
+  "credit": "© Unity Technologies Japan/UCL",
+  "license": "Unity-chan License 3.0",
+  "height": 320,
+  "faces": "right",
+  "clips": {
+    "idle": {
+      "sheet": "idle.png",
+      "cell": [
+        280,
+        392
+      ],
+      "columns": 6,
+      "frames": 24,
+      "fps": 12,
+      "loop": true,
+      "anchor": [
+        200,
+        376
+      ],
+      "head": [
+        123,
+        56,
+        119,
+        135
+      ]
+    },
+    "walk": {
+      "sheet": "walk.png",
+      "cell": [
+        280,
+        392
+      ],
+      "columns": 6,
+      "frames": 18,
+      "fps": 15,
+      "loop": true,
+      "anchor": [
+        176,
+        376
+      ],
+      "head": [
+        124,
+        55,
+        116,
+        136
+      ],
+      "stride": 257.8
+    },
+    "sit": {
+      "sheet": "sit.png",
+      "cell": [
+        296,
+        328
+      ],
+      "columns": 7,
+      "frames": 36,
+      "fps": 12,
+      "loop": true,
+      "anchor": [
+        200,
+        312
+      ],
+      "head": [
+        130,
+        56,
+        119,
+        133
+      ]
+    },
+    "sleep": {
+      "sheet": "sleep.png",
+      "cell": [
+        344,
+        344
+      ],
+      "columns": 7,
+      "frames": 40,
+      "fps": 10,
+      "loop": true,
+      "anchor": [
+        168,
+        328
+      ],
+      "head": [
+        138,
+        82,
+        134,
+        132
+      ]
+    },
+    "happy": {
+      "sheet": "happy.png",
+      "cell": [
+        304,
+        400
+      ],
+      "columns": 6,
+      "frames": 20,
+      "fps": 12,
+      "loop": false,
+      "anchor": [
+        200,
+        384
+      ],
+      "head": [
+        123,
+        64,
+        119,
+        135
+      ]
+    },
+    "held": {
+      "sheet": "held.png",
+      "cell": [
+        336,
+        416
+      ],
+      "columns": 6,
+      "frames": 24,
+      "fps": 12,
+      "loop": true,
+      "anchor": [
+        200,
+        48
+      ],
+      "head": [
+        140,
+        94,
+        110,
+        129
+      ]
+    },
+    "fall": {
+      "sheet": "fall.png",
+      "cell": [
+        288,
+        400
+      ],
+      "columns": 5,
+      "frames": 12,
+      "fps": 12,
+      "loop": true,
+      "anchor": [
+        184,
+        384
+      ],
+      "head": [
+        107,
+        92,
+        111,
+        142
+      ]
+    },
+    "land": {
+      "sheet": "land.png",
+      "cell": [
+        312,
+        400
+      ],
+      "columns": 5,
+      "frames": 14,
+      "fps": 12,
+      "loop": false,
+      "anchor": [
+        200,
+        384
+      ],
+      "head": [
+        135,
+        93,
+        113,
+        134
+      ]
+    },
+    "blink": {
+      "sheet": "blink.png",
+      "cell": [
+        280,
+        392
+      ],
+      "columns": 6,
+      "frames": 24,
+      "fps": 12,
+      "loop": false,
+      "anchor": [
+        200,
+        376
+      ],
+      "head": [
+        123,
+        56,
+        119,
+        135
+      ]
+    },
+    "look": {
+      "sheet": "look.png",
+      "cell": [
+        376,
+        392
+      ],
+      "columns": 8,
+      "frames": 48,
+      "fps": 12,
+      "loop": false,
+      "anchor": [
+        224,
+        376
+      ],
+      "head": [
+        147,
+        56,
+        119,
+        135
+      ]
+    },
+    "wake": {
+      "sheet": "wake.png",
+      "cell": [
+        400,
+        392
+      ],
+      "columns": 6,
+      "frames": 36,
+      "fps": 12,
+      "loop": false,
+      "anchor": [
+        240,
+        368
+      ],
+      "head": [
+        210,
+        122,
+        134,
+        132
+      ]
+    },
+    "wave": {
+      "sheet": "wave.png",
+      "cell": [
+        312,
+        392
+      ],
+      "columns": 7,
+      "frames": 30,
+      "fps": 12,
+      "loop": false,
+      "anchor": [
+        200,
+        376
+      ],
+      "head": [
+        123,
+        56,
+        119,
+        135
+      ]
+    },
+    "annoyed": {
+      "sheet": "annoyed.png",
+      "cell": [
+        320,
+        400
+      ],
+      "columns": 7,
+      "frames": 32,
+      "fps": 12,
+      "loop": false,
+      "anchor": [
+        192,
+        384
+      ],
+      "head": [
+        115,
+        64,
+        119,
+        135
+      ]
+    },
+    "headphones": {
+      "sheet": "headphones.png",
+      "cell": [
+        304,
+        392
+      ],
+      "columns": 5,
+      "frames": 18,
+      "fps": 12,
+      "loop": false,
+      "anchor": [
+        200,
+        376
+      ],
+      "head": [
+        123,
+        56,
+        119,
+        135
+      ]
+    },
+    "listen": {
+      "sheet": "listen.png",
+      "cell": [
+        312,
+        384
+      ],
+      "columns": 8,
+      "frames": 48,
+      "fps": 12,
+      "loop": true,
+      "anchor": [
+        208,
+        368
+      ],
+      "head": [
+        132,
+        51,
+        120,
+        134
+      ]
+    },
+    "dance": {
+      "sheet": "dance.png",
+      "cell": [
+        360,
+        408
+      ],
+      "columns": 8,
+      "frames": 56,
+      "fps": 15,
+      "loop": true,
+      "anchor": [
+        200,
+        392
+      ],
+      "head": [
+        124,
+        75,
+        120,
+        134
+      ]
+    },
+    "sulk": {
+      "sheet": "sulk.png",
+      "cell": [
+        304,
+        328
+      ],
+      "columns": 9,
+      "frames": 72,
+      "fps": 10,
+      "loop": true,
+      "anchor": [
+        232,
+        312
+      ],
+      "head": [
+        142,
+        53,
+        146,
+        141
+      ]
+    }
+  }
+}

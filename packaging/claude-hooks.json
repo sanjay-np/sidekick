@@ -1,0 +1,31 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      { "hooks": [{ "type": "command", "command": "PATH=\"$PATH:$HOME/.local/bin\" sidekick hook claude 2>/dev/null || true", "async": true }] }
+    ],
+    "PermissionRequest": [
+      { "hooks": [{ "type": "command", "command": "PATH=\"$PATH:$HOME/.local/bin\" sidekick hook claude 2>/dev/null || true", "async": true }] }
+    ],
+    "Notification": [
+      {
+        "matcher": "permission_prompt|elicitation_dialog|elicitation_url_dialog|quota_auto_resume_stale",
+        "hooks": [{ "type": "command", "command": "PATH=\"$PATH:$HOME/.local/bin\" sidekick hook claude 2>/dev/null || true", "async": true }]
+      }
+    ],
+    "PostToolBatch": [
+      { "hooks": [{ "type": "command", "command": "PATH=\"$PATH:$HOME/.local/bin\" sidekick hook claude 2>/dev/null || true", "async": true }] }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "PATH=\"$PATH:$HOME/.local/bin\" sidekick hook claude 2>/dev/null || true", "timeout": 5 }] }
+    ],
+    "StopFailure": [
+      { "hooks": [{ "type": "command", "command": "PATH=\"$PATH:$HOME/.local/bin\" sidekick hook claude 2>/dev/null || true", "timeout": 5 }] }
+    ],
+    "Interrupt": [
+      { "hooks": [{ "type": "command", "command": "PATH=\"$PATH:$HOME/.local/bin\" sidekick hook claude 2>/dev/null || true", "timeout": 5 }] }
+    ],
+    "SessionEnd": [
+      { "hooks": [{ "type": "command", "command": "PATH=\"$PATH:$HOME/.local/bin\" sidekick hook claude 2>/dev/null || true" }] }
+    ]
+  }
+}

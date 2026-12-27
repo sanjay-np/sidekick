@@ -1,0 +1,1031 @@
+//! Sidekick: a small companion who lives along the bottom of the screen.
+
+mod alerts;
+mod brain;
+mod bus;
+mod chat;
+mod config;
+mod control;
+mod desktop;
+mod hook;
+mod idle;
+mod lock;
+mod message;
+mod music;
+mod overlay;
+mod pack;
+mod physics;
+mod saved;
+mod talk;
+mod text;
+mod voice;
+
+use std::fs::File;
+use std::io::Write;
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result, bail};
+use serde_json::{Value, json};
+use signal_hook::consts::{SIGINT, SIGTERM, SIGUSR1};
+
+use brain::{Brain, Settings, State};
+use chat::Chat;
+use config::{Action, Config, MAX_HEIGHT, MIN_HEIGHT, Night, Replies};
+use desktop::{Button, Desktop, Event, Sprite, Watch};
+use idle::Idle;
+use message::{Heard, Note, Post, Request, Words};
+use overlay::{HEARTS, Hit, Item, Menu, Overlay, Scene, Spot};
+use pack::{Art, Pack, Rect, Shot};
+use talk::{Ear, Talk, Turn, Wish};
+use voice::{Voice, VoiceSettings};
+
+/// Shortest time between two pictures.
+const FRAME: f64 = 1.0 / 120.0;
+/// And while only hearts move.
+const HEART_FRAME: f64 = 1.0 / 30.0;
+/// The menu closes when the pointer has been elsewhere for this long.
+const MENU_REST: f64 = 1.5;
+/// How much a click on the size buttons changes.
+const SIZE_STEP: f64 = 20.0;
+/// How long "Do not disturb" lasts.
+const QUIET: f64 = 3600.0;
+/// Two clicks on her within this time, and this close together, open the chat.
+const DOUBLE_CLICK: (f64, f64) = (0.4, 8.0);
+/// Logical pixels in a line of her answer, for the wheel.
+const CHAT_LINE: f64 = 20.0;
+/// Seconds between looks at the clock.
+const CLOCK: f64 = 30.0;
+
+/// Reads her pictures at the right size. That needs tens of megabytes for a moment, which glibc
+/// would rather keep than give back.
+fn load_art(pack: &Pack, height: f64, scale: f64) -> Result<Art> {
+    #[cfg(target_env = "gnu")]
+    // SAFETY: sets a number inside the allocator, which takes care of its own locking.
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 1 << 20);
+    }
+    let art = pack.load(height, scale)?;
+    #[cfg(target_env = "gnu")]
+    // SAFETY: only gives unused memory back to the system.
+    unsafe {
+        libc::malloc_trim(0);
+    }
+    Ok(art)
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> =
+        std::env::args_os().skip(1).map(|arg| arg.to_string_lossy().into_owned()).collect();
+    if let Some(code) = voice::cli(&args).or_else(|| control::cli(&args)) {
+        return code;
+    }
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("sidekick: {error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<()> {
+    let config = Config::load()?;
+    match config.action {
+        Action::Run => live(&config),
+        Action::Help => {
+            print!("{}", config::HELP);
+            Ok(())
+        }
+        Action::Version => {
+            println!("sidekick {}", env!("CARGO_PKG_VERSION"));
+            if let Ok(pack) = find_pack(&config) {
+                println!("{}: {} ({})", pack.name(), pack.credit(), pack.license());
+            }
+            Ok(())
+        }
+        Action::Check => {
+            let pack = find_pack(&config)?;
+            let frames = pack.check().with_context(|| pack.dir().display().to_string())?;
+            println!("{}: good, {frames} frames", pack.dir().display());
+            println!("{}: {} ({})", pack.name(), pack.credit(), pack.license());
+            Ok(())
+        }
+    }
+}
+
+/// The folder asked for, or the first good one in the usual places.
+fn find_pack(config: &Config) -> Result<Pack> {
+    if let Some(dir) = &config.pack {
+        return Pack::open(dir);
+    }
+    let mut places: Vec<PathBuf> = Vec::new();
+    let beside = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.to_owned()));
+    places.extend(beside.clone());
+    places.extend(config::xdg_dir("XDG_DATA_HOME", ".local/share").map(|dir| dir.join("sidekick")));
+    places.push("/usr/share/sidekick".into());
+    // A development build sits in target/release or target/debug of the source tree.
+    if let Some(target) = beside.as_deref().and_then(|dir| dir.parent())
+        && target.file_name().is_some_and(|name| name == "target")
+    {
+        places.extend(target.parent().map(PathBuf::from));
+    }
+    for name in ["unity-chan", "placeholder"] {
+        for place in &places {
+            let dir = place.join("assets").join(name);
+            if !dir.join("pack.json").exists() {
+                continue;
+            }
+            match Pack::open(&dir) {
+                Ok(pack) => return Ok(pack),
+                Err(error) => eprintln!("sidekick: skipping a broken {error:#}"),
+            }
+        }
+    }
+    let places: Vec<String> = places.iter().map(|place| place.display().to_string()).collect();
+    bail!("no character found; looked for assets/ in {} (see --pack)", places.join(", "))
+}
+
+/// Holds the session's lock file for as long as it lives.
+fn lock_session() -> Result<File> {
+    use rustix::fs::{FlockOperation, Mode, OFlags, flock, open};
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
+    let path = dir.join(format!("{}.lock", control::session()));
+    let flags = OFlags::CREATE | OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOFOLLOW;
+    let file = open(&path, flags, Mode::RUSR | Mode::WUSR)
+        .with_context(|| format!("cannot open {}", path.display()))?;
+    match flock(&file, FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => Ok(File::from(file)),
+        Err(rustix::io::Errno::WOULDBLOCK) => bail!(
+            "already running in this session (`sidekick show` calls her back if she is hidden, \
+             --allow-multiple starts another)"
+        ),
+        Err(error) => Err(error).with_context(|| format!("cannot lock {}", path.display())),
+    }
+}
+
+/// Signals set a flag, then make `wake` readable.
+struct Signals {
+    stop: Arc<AtomicBool>,
+    summon: Arc<AtomicBool>,
+}
+
+/// Returns what they wake, and its other end for everyone else who has to.
+fn watch_signals() -> Result<(Signals, UnixStream, UnixStream)> {
+    let signals = Signals { stop: Arc::default(), summon: Arc::default() };
+    let (wake, sender) = UnixStream::pair()?;
+    let flags = [(SIGTERM, &signals.stop), (SIGINT, &signals.stop), (SIGUSR1, &signals.summon)];
+    for (signal, flag) in flags {
+        signal_hook::flag::register(signal, flag.clone())?;
+        signal_hook::low_level::pipe::register(signal, sender.try_clone()?)?;
+    }
+    sender.set_nonblocking(true)?;
+    Ok((signals, wake, sender))
+}
+
+/// Writes the lines the test rigs read.
+struct Log {
+    on: bool,
+    start: Instant,
+    last_state: Option<State>,
+    last_move: f64,
+    last_place: (f64, f64),
+    /// The text of the open bubble with how many wait, and whether the menu is open.
+    last_bubble: Option<(String, usize)>,
+    last_menu: bool,
+    /// Whether the chat box is open, and how it stands with the last question.
+    last_chat: Option<(Turn, Ear, bool)>,
+}
+
+impl Log {
+    fn line(&self, value: &Value) {
+        if self.on {
+            // Nobody reading is no reason to stop.
+            let _ = writeln!(std::io::stdout().lock(), "{value}");
+        }
+    }
+
+    fn input(&self, event: &Event, now: f64) {
+        let (kind, button, x, y) = match *event {
+            Event::Down { button, x, y } => ("down", button, x, y),
+            Event::Up { button, x, y } => ("up", button, x, y),
+            _ => return,
+        };
+        self.line(&json!({"event": "input", "t": tidy(now), "kind": kind,
+            "button": button.name(), "x": tidy(x), "y": tidy(y)}));
+    }
+
+    fn state(&mut self, brain: &Brain, shot: Option<&Shot>, now: f64) {
+        let state = brain.state();
+        let pose = brain.pose(now);
+        let place = (pose.x, pose.y);
+        let changed = self.last_state != Some(state);
+        let moved = self.last_place != place && now - self.last_move >= 0.5;
+        if !self.on || !(changed || moved) {
+            return;
+        }
+        (self.last_state, self.last_move, self.last_place) = (Some(state), now, place);
+        let Some(shot) = shot else {
+            self.line(&json!({"event": "hidden", "t": tidy(now)}));
+            return;
+        };
+        let list = |r: Rect| corners(r.moved(pose.x, pose.y));
+        self.line(&json!({"event": "state", "t": tidy(now), "state": state.name(),
+            "facing": pose.facing.name(), "x": tidy(pose.x), "y": tidy(pose.y),
+            "box": list(shot.visible), "head": list(shot.head)}));
+    }
+
+    /// After drawing: what is open around her, and where.
+    fn around(&mut self, scene: &Scene, overlay: &Overlay, now: f64) {
+        if !self.on {
+            return;
+        }
+        let bubble = scene.bubble.map(|note| (note.text.clone(), scene.more));
+        if bubble != self.last_bubble {
+            self.line(&match scene.bubble {
+                Some(note) => json!({"event": "bubble", "t": tidy(now), "open": true,
+                    // What is said in the chat stays there.
+                    "text": if note.key.as_deref() == Some("chat") { "" } else { &note.text }, "from": note.from, "more": scene.more,
+                    "box": overlay.bubble_box().map(corners)}),
+                None => json!({"event": "bubble", "t": tidy(now), "open": false}),
+            });
+            self.last_bubble = bubble;
+        }
+        let chat = scene.talk.map(|(talk, _)| (talk.turn, talk.ear, talk.speaking));
+        if chat != self.last_chat {
+            self.last_chat = chat;
+            // Never what is said.
+            self.line(&match chat {
+                Some((turn, ear, speaking)) => {
+                    let spots: serde_json::Map<String, Value> = overlay
+                        .chat_spots()
+                        .into_iter()
+                        .map(|(spot, place)| (spot.name().to_owned(), json!(corners(place))))
+                        .collect();
+                    json!({"event": "chat", "t": tidy(now), "open": true, "turn": turn.name(),
+                        "ear": ear.name(), "speaking": speaking,
+                        "box": overlay.chat_box().map(corners), "spots": spots})
+                }
+                None => json!({"event": "chat", "t": tidy(now), "open": false}),
+            });
+        }
+        if scene.menu.is_some() != self.last_menu {
+            self.last_menu = scene.menu.is_some();
+            let items: serde_json::Map<String, Value> = overlay
+                .item_boxes()
+                .into_iter()
+                .map(|(item, place)| (item.name().to_owned(), json!(corners(place))))
+                .collect();
+            self.line(&if self.last_menu {
+                json!({"event": "menu", "t": tidy(now), "open": true, "items": items})
+            } else {
+                json!({"event": "menu", "t": tidy(now), "open": false})
+            });
+        }
+    }
+
+    /// She went out of sight, and everything around her too.
+    fn nothing(&mut self, now: f64) {
+        if self.last_bubble.take().is_some() {
+            self.line(&json!({"event": "bubble", "t": tidy(now), "open": false}));
+        }
+        if self.last_chat.take().is_some() {
+            self.line(&json!({"event": "chat", "t": tidy(now), "open": false}));
+        }
+        if std::mem::take(&mut self.last_menu) {
+            self.line(&json!({"event": "menu", "t": tidy(now), "open": false}));
+        }
+    }
+}
+
+fn corners(r: Rect) -> [f64; 4] {
+    [tidy(r.x), tidy(r.y), tidy(r.w), tidy(r.h)]
+}
+
+fn tidy(value: f64) -> f64 {
+    (value * 100.0).round() / 100.0
+}
+
+/// The minute of the day here, or None if the system can't tell.
+fn minute_of_day() -> Option<u32> {
+    let time = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+    let time = libc::time_t::try_from(time).ok()?;
+    let mut local = std::mem::MaybeUninit::<libc::tm>::zeroed();
+    // SAFETY: both pointers are valid, and all zero is a valid `tm`.
+    let local = unsafe {
+        if libc::localtime_r(&time, local.as_mut_ptr()).is_null() {
+            return None;
+        }
+        local.assume_init()
+    };
+    u32::try_from(local.tm_hour * 60 + local.tm_min).ok()
+}
+
+fn live(config: &Config) -> Result<()> {
+    let lock = if config.allow_multiple { None } else { Some(lock_session()?) };
+    let pack = find_pack(config)?;
+    let (signals, wake, waker) = watch_signals()?;
+    let (sender, requests) = channel();
+    let post = Post::new(sender, waker);
+    // Only the holder of the lock listens: there is one socket per session.
+    let _server = lock.as_ref().and_then(|_| {
+        control::serve(
+            post.clone(),
+            Duration::from_secs_f64(config.agent_after),
+            config.chat,
+            config.voice,
+        )
+        .inspect_err(|error| eprintln!("sidekick: commands won't reach her: {error:#}"))
+        .ok()
+    });
+    lock::watch(post.clone());
+    if config.music && pack.listens() {
+        music::watch(post.clone(), &config.music_ignore);
+    }
+    alerts::watch(&post, config.battery, config.disk, config.github);
+    let chat = config.chat.then(|| Chat::new(post.clone(), &config.chat_model)).transpose()?;
+    let settings = VoiceSettings { name: config.voice_name, pitch: config.voice_pitch };
+    let voice = (config.chat && config.voice).then(|| Voice::new(post, settings)).transpose()?;
+    let nap_after = Duration::from_secs_f64(config.nap_after);
+    let idle = Idle::new(nap_after);
+    let idle_name = idle.name();
+    let (backend, mut desktop) = desktop::open(config.backend, Watch::new(wake, idle)?)?;
+
+    // The first area tells how large to make her.
+    let mut early = Vec::new();
+    let (width, height, scale) = loop {
+        if signals.stop.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let events = desktop.wait(Duration::from_secs(60))?;
+        let area = events.iter().rev().find_map(|event| match *event {
+            Event::Area { width, height, scale } => Some((width, height, scale)),
+            _ => None,
+        });
+        if events.contains(&Event::Closed) {
+            bail!("the display went away");
+        }
+        early.extend(events);
+        if let Some(area) = area {
+            break area;
+        }
+    };
+    let wanted_height =
+        if config.height_asked { config.height } else { saved::height(config.height) };
+    let art = load_art(&pack, wanted_height, scale)?;
+    let seed = config.seed.unwrap_or_else(|| {
+        let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+        time.as_nanos() as u64 ^ u64::from(std::process::id())
+    });
+    let settings = Settings {
+        activity: config.activity,
+        still: config.still,
+        may_nap: config.may_nap,
+        // 0: until she is called back.
+        hide_seconds: if config.hide_minutes == 0.0 {
+            f64::INFINITY
+        } else {
+            config.hide_minutes * 60.0
+        },
+        attention_seconds: if config.attention_minutes == 0.0 {
+            f64::INFINITY
+        } else {
+            config.attention_minutes * 60.0
+        },
+    };
+    let start = Instant::now();
+    let log = Log {
+        on: config.log,
+        start,
+        last_state: None,
+        last_move: 0.0,
+        last_place: (0.0, 0.0),
+        last_bubble: None,
+        last_menu: false,
+        last_chat: None,
+    };
+    log.line(&json!({"event": "start", "backend": backend.name(), "idle": idle_name,
+        "area": [width, height], "scale": scale}));
+    let brain = Brain::new(settings, art.body, (width, height), seed, 0.0);
+    let mut life = Life {
+        pack,
+        wanted_height,
+        // A size from the command line is for this run only.
+        keep_size: (!config.height_asked).then_some(config.height),
+        hide_minutes: config.hide_minutes,
+        nap_after,
+        night: config.night,
+        clock: f64::NEG_INFINITY,
+        dark: false,
+        area: (width, height),
+        art,
+        brain,
+        overlay: Overlay::new(config.font.clone()),
+        menu: None,
+        menu_left: None,
+        chat,
+        talk: Talk::new(voice.is_some()),
+        voice,
+        replies: config.voice_replies,
+        pointed: None,
+        keyboard: None,
+        pressed: None,
+        left_down: false,
+        clicked: None,
+        log,
+        shown: None,
+        stale: false,
+        quit: false,
+    };
+    early.retain(|event| matches!(event, Event::Away | Event::Back));
+    for event in &early {
+        life.handle(event, 0.0);
+    }
+    life.run(desktop.as_mut(), &signals, &requests)
+}
+
+/// What a button went down on, other than her for the left one, which the brain looks after.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Target {
+    Around(Hit),
+    /// The right button, on her.
+    Her,
+}
+
+/// Everything about her while she is on the screen.
+struct Life {
+    pack: Pack,
+    wanted_height: f64,
+    /// The height in the config, if sizes chosen in the menu are to be remembered.
+    keep_size: Option<f64>,
+    hide_minutes: f64,
+    nap_after: Duration,
+    night: Option<Night>,
+    /// When the clock was last looked at, and whether it was night then.
+    clock: f64,
+    dark: bool,
+    area: (f64, f64),
+    art: Art,
+    brain: Brain,
+    overlay: Overlay,
+    menu: Option<Menu>,
+    /// When the pointer left everything while the menu was open.
+    menu_left: Option<f64>,
+    /// Her line to OpenCode, if she can be talked to, and the chat box.
+    chat: Option<Chat>,
+    talk: Talk,
+    /// Her ears and her voice, and which answers she reads aloud.
+    voice: Option<Voice>,
+    replies: Replies,
+    /// What the pointer is on in it.
+    pointed: Option<Spot>,
+    /// The keyboard is to be taken or given back.
+    keyboard: Option<bool>,
+    pressed: Option<(Button, Target)>,
+    /// The left button went down on her and is still down.
+    left_down: bool,
+    /// When and where the left button last went down on her body, for double clicks.
+    clicked: Option<(f64, f64, f64)>,
+    log: Log,
+    /// The picture on the screen and where it is.
+    shown: Option<(Rc<Sprite>, f64, f64)>,
+    /// The area changed: draw even if the picture is the same.
+    stale: bool,
+    quit: bool,
+}
+
+impl Life {
+    fn run(
+        &mut self,
+        desktop: &mut dyn Desktop,
+        signals: &Signals,
+        requests: &Receiver<Request>,
+    ) -> Result<()> {
+        let mut drawn = f64::NEG_INFINITY;
+        loop {
+            let now = self.now();
+            if signals.summon.swap(false, Ordering::Relaxed) {
+                self.brain.summon(now);
+            }
+            for request in requests.try_iter() {
+                self.obey(request, now);
+            }
+            if self.quit || signals.stop.load(Ordering::Relaxed) {
+                return desktop.hide();
+            }
+            self.look_at_clock(desktop, now);
+            if self.menu_left.is_some_and(|left| now >= left + MENU_REST) {
+                self.close_menu(now);
+            }
+            if let Some(on) = self.keyboard.take() {
+                desktop.type_here(on)?;
+                self.talk.focused = on;
+            }
+            self.brain.advance(now);
+            let mut next = self.brain.next_change(now);
+            // Pointers may report a thousand times a second: that is no reason to draw as often.
+            if now - drawn >= FRAME {
+                if self.draw(desktop, now)? {
+                    drawn = now;
+                }
+            } else {
+                next = next.min(drawn + FRAME);
+            }
+            if self.hearts(now).is_some() {
+                next = next.min(now + HEART_FRAME);
+            }
+            if let Some(time) = self.brain.listening(now) {
+                next = next.min(now + overlay::tune_rests(time));
+            }
+            if self.talk.open && self.talk.turn == Turn::Thinking {
+                next = next.min(now + overlay::dots_rest(now));
+            }
+            if let Some(left) = self.menu_left {
+                next = next.min(left + MENU_REST);
+            }
+            let wait = Duration::from_secs_f64((next - self.now()).clamp(0.0, 3600.0));
+            for event in desktop.wait(wait)? {
+                if event == Event::Closed {
+                    return Ok(());
+                }
+                self.handle(&event, self.now());
+            }
+        }
+    }
+
+    fn now(&self) -> f64 {
+        self.log.start.elapsed().as_secs_f64()
+    }
+
+    /// Nights are quieter, and she naps sooner.
+    fn look_at_clock(&mut self, desktop: &mut dyn Desktop, now: f64) {
+        let Some(night) = self.night.filter(|_| now - self.clock >= CLOCK) else { return };
+        self.clock = now;
+        let dark = minute_of_day().is_some_and(|minute| night.contains(minute));
+        if dark != self.dark {
+            self.dark = dark;
+            self.brain.night(dark, now);
+            desktop.nap_after(if dark { self.nap_after / 2 } else { self.nap_after });
+        }
+    }
+
+    /// Does what another program asks for, or tells her about the lock screen or music.
+    fn obey(&mut self, request: Request, now: f64) {
+        self.brain.advance(now);
+        match request {
+            Request::Say(note) => self.brain.say(note, now),
+            Request::Unsay(key) => self.brain.unsay(&key, now),
+            Request::Hide => {
+                self.brain.hide(now);
+                self.close_menu(now);
+                self.close_chat(now);
+            }
+            Request::Show => self.brain.summon(now),
+            Request::Quiet(seconds) => self.brain.quiet(seconds, now),
+            Request::Locked(locked) => {
+                self.brain.locked(locked, now);
+                self.close_menu(now);
+                if locked {
+                    self.close_chat(now);
+                }
+            }
+            Request::Music(playing) => self.brain.music(playing, now),
+            Request::Chat if self.talk.open => self.close_chat(now),
+            Request::Chat => self.open_chat(now),
+            Request::NewChat => {
+                self.forget_chat();
+                self.open_chat(now);
+            }
+            Request::Ask(text) => {
+                self.open_chat(now);
+                let wish = self.talk.ask(&text, now);
+                self.grant(wish, now);
+            }
+            Request::Words(number, words) => self.hear(number, words, now),
+            Request::Talk => {
+                self.open_chat(now);
+                let wish = self.talk.microphone();
+                self.grant(wish, now);
+            }
+            Request::Voice(Heard::Level(_)) if !self.talk.open => {}
+            Request::Voice(heard) => {
+                let wish = self.talk.listen(heard, now);
+                self.grant(wish, now);
+            }
+            Request::Quit => self.quit = true,
+        }
+        self.note(now);
+    }
+
+    fn handle(&mut self, event: &Event, now: f64) {
+        self.log.input(event, now);
+        self.brain.advance(now);
+        match *event {
+            Event::Area { width, height, scale } => {
+                if scale != self.art.scale() {
+                    self.reload(scale);
+                }
+                self.area = (width, height);
+                self.close_menu(now);
+                self.brain.resize(self.area, self.art.body, now);
+                self.stale = true;
+            }
+            Event::Down { button, x, y } => {
+                // Any click on her or the box takes the keyboard back.
+                if self.talk.open && !self.talk.focused {
+                    self.keyboard = Some(true);
+                }
+                self.press(event, button, x, y, now);
+            }
+            Event::Up { button, x, y } => self.release(event, button, x, y, now),
+            Event::Move { x, y } => {
+                self.menu_left = None;
+                if let Some(menu) = &mut self.menu {
+                    menu.hover = match self.overlay.hit(x, y) {
+                        Some(Hit::Menu(item)) => item,
+                        _ => None,
+                    };
+                }
+                self.pointed = match self.overlay.hit(x, y) {
+                    Some(Hit::Chat(spot)) if self.talk.open => Some(spot),
+                    _ => None,
+                };
+                self.brain.handle(event, false, now);
+            }
+            Event::Leave => {
+                self.pointed = None;
+                if let Some(menu) = &mut self.menu {
+                    menu.hover = None;
+                    self.menu_left = Some(now);
+                }
+            }
+            Event::Key(key) if self.talk.open => {
+                let wish = self.talk.key(key, now);
+                self.grant(wish, now);
+            }
+            Event::Scroll { by } if self.talk.open => self.overlay.scroll(by / CHAT_LINE, 0.0),
+            Event::Unfocused => self.talk.focused = false,
+            Event::Key(_) | Event::Scroll { .. } => {}
+            Event::Away => {
+                self.brain.handle(event, false, now);
+                self.close_chat(now);
+            }
+            Event::Back | Event::Closed => self.brain.handle(event, false, now),
+        }
+        // Short states count too, even if no picture of them is drawn.
+        self.note(now);
+    }
+
+    fn press(&mut self, event: &Event, button: Button, x: f64, y: f64, now: f64) {
+        if self.brain.state() == State::Hidden {
+            return;
+        }
+        if let Some(hit) = self.overlay.hit(x, y) {
+            self.pressed = Some((button, Target::Around(hit)));
+            return;
+        }
+        let pose = self.brain.pose(now);
+        let shot = self.art.shot(pose.clip, pose.frame, pose.facing);
+        let (on_x, on_y) = (x - pose.x, y - pose.y);
+        // A click on a heart or a note is a click on nothing.
+        let floating = self.hearts(now).is_some() || self.brain.listening(now).is_some();
+        if floating && !shot.visible.contains(on_x, on_y) {
+            return;
+        }
+        match button {
+            Button::Left if self.menu.is_some() => self.close_menu(now),
+            Button::Left => {
+                self.left_down = true;
+                let on_head = shot.head.contains(on_x, on_y);
+                self.brain.handle(event, on_head, now);
+                // Twice on the head means more petting.
+                let last = self.clicked.replace((now, x, y)).filter(|_| !on_head);
+                if on_head {
+                    self.clicked = None;
+                }
+                if last.is_some_and(|(then, was_x, was_y)| {
+                    now - then <= DOUBLE_CLICK.0 && (x - was_x).hypot(y - was_y) <= DOUBLE_CLICK.1
+                }) {
+                    self.clicked = None;
+                    if !self.talk.open {
+                        self.open_chat(now);
+                    }
+                }
+            }
+            Button::Right if !self.left_down => self.pressed = Some((button, Target::Her)),
+            _ => {}
+        }
+    }
+
+    fn release(&mut self, event: &Event, button: Button, x: f64, y: f64, now: f64) {
+        if button == Button::Left && std::mem::take(&mut self.left_down) {
+            self.brain.handle(event, false, now);
+            return;
+        }
+        let Some((_, target)) = self.pressed.take_if(|(pressed, _)| *pressed == button) else {
+            return;
+        };
+        match target {
+            Target::Her if self.menu.is_some() => self.close_menu(now),
+            Target::Her => self.open_menu(now),
+            // Letting go somewhere else is a change of mind.
+            Target::Around(hit) if self.overlay.hit(x, y) != Some(hit) => {}
+            Target::Around(Hit::Bubble) => {
+                let answer =
+                    self.brain.bubble().is_some_and(|note| note.key.as_deref() == Some("chat"));
+                self.brain.dismiss(now);
+                if answer {
+                    self.open_chat(now);
+                }
+            }
+            Target::Around(Hit::Chat(spot)) if button == Button::Left => match spot {
+                Spot::Body => {}
+                Spot::New => self.forget_chat(),
+                Spot::Close => self.close_chat(now),
+                Spot::Microphone => {
+                    let wish = self.talk.microphone();
+                    self.grant(wish, now);
+                }
+            },
+            Target::Around(Hit::Chat(_)) => {}
+            Target::Around(Hit::Menu(Some(item))) if button == Button::Left => {
+                self.choose(item, now);
+            }
+            Target::Around(Hit::Menu(_)) => {}
+        }
+    }
+
+    fn open_menu(&mut self, now: f64) {
+        self.close_chat(now);
+        let Some(shot) = self.shot(now) else { return };
+        let pose = self.brain.pose(now);
+        self.brain.hold(true, now);
+        self.menu = Some(Menu {
+            beside: shot.visible.moved(pose.x, pose.y),
+            hover: None,
+            talk: self.chat.is_some(),
+            quiet: self.brain.is_quiet(now),
+            hide_minutes: self.hide_minutes,
+            height: self.wanted_height,
+            can_shrink: next_size(self.wanted_height, false).is_some(),
+            can_grow: next_size(self.wanted_height, true).is_some(),
+        });
+        self.menu_left = None;
+    }
+
+    fn close_menu(&mut self, now: f64) {
+        self.menu_left = None;
+        if self.menu.take().is_some() {
+            self.brain.hold(false, now);
+        }
+    }
+
+    fn open_chat(&mut self, now: f64) {
+        if self.chat.is_none() {
+            return;
+        }
+        self.close_menu(now);
+        // Whoever wants to talk is here, and wants to see her.
+        self.brain.summon(now);
+        self.brain.handle(&Event::Back, false, now);
+        self.brain.unsay("chat", now);
+        self.brain.hold(true, now);
+        self.talk.open = true;
+        self.keyboard = Some(true);
+    }
+
+    /// Closes the box. An answer that is still coming goes on, and will be told.
+    fn close_chat(&mut self, now: f64) {
+        if std::mem::take(&mut self.talk.open) {
+            if self.talk.ear != Ear::Off {
+                self.talk.ear = Ear::Off;
+                self.grant(Wish::Cancel, now);
+            }
+            self.grant(Wish::Hush, now);
+            self.pointed = None;
+            self.keyboard = Some(false);
+            self.brain.hold(false, now);
+        }
+    }
+
+    fn forget_chat(&mut self) {
+        if let Some(chat) = &self.chat {
+            chat.forget();
+            self.talk.forget();
+            if let Some(voice) = &self.voice {
+                voice.hush();
+            }
+        }
+    }
+
+    fn grant(&mut self, wish: Wish, now: f64) {
+        match wish {
+            Wish::Nothing => {}
+            Wish::Ask(number, text) => {
+                if let Some(voice) = &self.voice {
+                    voice.hush();
+                }
+                if let Some(chat) = &self.chat {
+                    chat.ask(number, &text);
+                }
+            }
+            Wish::Stop => {
+                if let Some(chat) = &self.chat {
+                    chat.stop();
+                }
+            }
+            Wish::Close => self.close_chat(now),
+            Wish::Listen => {
+                // Whoever begins to speak has heard enough of the last answer.
+                if let Some(chat) = self.chat.as_ref().filter(|_| self.talk.is_busy()) {
+                    chat.stop();
+                }
+                if let Some(voice) = &self.voice {
+                    voice.listen();
+                }
+            }
+            Wish::Finish | Wish::Cancel | Wish::Hush => {
+                if let Some(voice) = &self.voice {
+                    match wish {
+                        Wish::Finish => voice.finish(),
+                        Wish::Cancel => voice.cancel(),
+                        _ => voice.hush(),
+                    }
+                }
+            }
+            Wish::Lines(lines) => self.overlay.scroll(lines, 0.0),
+            Wish::Pages(pages) => self.overlay.scroll(0.0, pages),
+        }
+    }
+
+    fn hear(&mut self, number: u64, words: Words, now: f64) {
+        let aloud = match self.replies {
+            Replies::Spoken => self.talk.spoken,
+            Replies::Always => true,
+            Replies::Never => false,
+        };
+        // Only while the box is open: it shows who is speaking, and how to stop it.
+        let aloud = aloud && self.talk.open && self.talk.awaits(number);
+        if let Some(voice) = self.voice.as_ref().filter(|_| aloud) {
+            match &words {
+                Words::Piece(piece) => voice.say(piece),
+                Words::Done => voice.end(),
+                Words::Failed(why) => {
+                    voice.say(why);
+                    voice.end();
+                }
+                Words::Stopped => voice.hush(),
+            }
+        }
+        // Stopped by the user: that is no news.
+        let news = words != Words::Stopped;
+        if self.talk.hear(number, words) && news && !self.talk.open {
+            let text = control::clean(&self.talk.answer, message::MAX_TEXT);
+            let key = Some("chat".into());
+            self.brain.say(Note { text, key, ..Note::default() }, now);
+        }
+    }
+
+    fn choose(&mut self, item: Item, now: f64) {
+        match item {
+            Item::Talk => {
+                self.close_menu(now);
+                self.open_chat(now);
+            }
+            Item::Smaller | Item::Larger => {
+                if let Some(height) = next_size(self.wanted_height, item == Item::Larger) {
+                    self.set_height(height, now);
+                }
+            }
+            Item::Hide => {
+                self.brain.hide(now);
+                self.close_menu(now);
+            }
+            Item::Quiet => {
+                let seconds = (!self.brain.is_quiet(now)).then_some(QUIET);
+                self.brain.quiet(seconds, now);
+                self.close_menu(now);
+            }
+            Item::Quit => self.quit = true,
+        }
+    }
+
+    fn set_height(&mut self, height: f64, now: f64) {
+        self.wanted_height = height;
+        self.reload(self.art.scale());
+        self.brain.resize(self.area, self.art.body, now);
+        self.stale = true;
+        if let Some(menu) = &mut self.menu {
+            menu.height = height;
+            menu.can_shrink = next_size(height, false).is_some();
+            menu.can_grow = next_size(height, true).is_some();
+        }
+        if let Some(configured) = self.keep_size
+            && let Err(error) = saved::keep_height(height, configured)
+        {
+            eprintln!("sidekick: her size won't be remembered: {error:#}");
+        }
+        self.log.line(&json!({"event": "height", "t": tidy(now), "height": height}));
+    }
+
+    fn reload(&mut self, scale: f64) {
+        // Her folder may be changing under us: better the wrong size than no companion.
+        match load_art(&self.pack, self.wanted_height, scale) {
+            Ok(art) => self.art = art,
+            Err(error) => eprintln!("sidekick: keeping the old size: {error:#}"),
+        }
+    }
+
+    /// Seconds since she was petted, while hearts still float.
+    fn hearts(&self, now: f64) -> Option<f64> {
+        let since = now - self.brain.petted()?;
+        (0.0..HEARTS).contains(&since).then_some(since)
+    }
+
+    fn shot(&mut self, now: f64) -> Option<Shot> {
+        let pose = self.brain.pose(now);
+        (self.brain.state() != State::Hidden)
+            .then(|| self.art.shot(pose.clip, pose.frame, pose.facing))
+    }
+
+    fn note(&mut self, now: f64) {
+        if self.log.on {
+            let shot = self.shot(now);
+            self.log.state(&self.brain, shot.as_ref(), now);
+        }
+    }
+
+    /// Updates the screen if there is anything new. True if there was.
+    fn draw(&mut self, desktop: &mut dyn Desktop, now: f64) -> Result<bool> {
+        self.note(now);
+        let Some(shot) = self.shot(now) else {
+            if self.shown.take().is_some() {
+                desktop.hide()?;
+                self.overlay.clear();
+                self.log.nothing(now);
+            }
+            return Ok(false);
+        };
+        let pose = self.brain.pose(now);
+        // Whole device pixels only: moving by less changes nothing.
+        let snap = |v: f64| (v * self.art.scale()).round() / self.art.scale();
+        let scene = Scene {
+            area: self.area,
+            scale: self.art.scale(),
+            her: (&shot.sprite, snap(pose.x + shot.x), snap(pose.y + shot.y)),
+            visible: shot.visible.moved(pose.x, pose.y),
+            head: shot.head.moved(pose.x, pose.y),
+            bubble: self.brain.bubble().filter(|_| self.menu.is_none()),
+            more: self.brain.more(),
+            menu: self.menu.as_ref(),
+            talk: self.talk.open.then_some((&self.talk, self.pointed)),
+            now,
+            hearts: self.hearts(now),
+            tune: self.brain.listening(now),
+        };
+        let picture = self.overlay.draw(&scene);
+        self.log.around(&scene, &self.overlay, now);
+        let (x, y) = (picture.x, picture.y);
+        let same = !std::mem::take(&mut self.stale)
+            && matches!(&self.shown, Some((sprite, sx, sy))
+            if Rc::ptr_eq(sprite, &picture.sprite) && (*sx, *sy) == (x, y));
+        if !same {
+            desktop.show(&picture.sprite, x, y)?;
+            self.shown = Some((picture.sprite, x, y));
+        }
+        Ok(!same)
+    }
+}
+
+/// The next size up or down in the menu's steps. None if there is none.
+fn next_size(height: f64, up: bool) -> Option<f64> {
+    let steps = height / SIZE_STEP;
+    let next = if up { steps.floor() + 1.0 } else { steps.ceil() - 1.0 } * SIZE_STEP;
+    (MIN_HEIGHT..=MAX_HEIGHT).contains(&next).then_some(next)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes_go_in_steps_and_stop_at_the_limits() {
+        assert_eq!(next_size(160.0, true), Some(180.0));
+        assert_eq!(next_size(160.0, false), Some(140.0));
+        assert_eq!(next_size(170.0, true), Some(180.0));
+        assert_eq!(next_size(170.0, false), Some(160.0));
+        assert_eq!(next_size(100.0, false), None);
+        assert_eq!(next_size(MAX_HEIGHT, true), None);
+    }
+
+    #[test]
+    fn the_clock_gives_a_minute_of_the_day() {
+        assert!(minute_of_day().unwrap() < 24 * 60);
+    }
+}

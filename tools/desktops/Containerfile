@@ -1,0 +1,31 @@
+# Test desktops for Sidekick. Built and started by run.sh; see README.md.
+FROM docker.io/library/archlinux:latest
+
+# Leave out what no test reads.
+RUN printf '%s\n' '[options]' \
+      'NoExtract = usr/share/doc/* usr/share/man/* usr/share/gtk-doc/* usr/share/locale/* usr/share/info/* usr/include/*' \
+      >> /etc/pacman.conf \
+ && pacman -Syu --noconfirm --needed \
+      sway labwc kwin mutter \
+      xorg-xwayland xorg-server-xvfb openbox picom xdotool xorg-xwininfo xorg-xprop \
+      waybar tint2 grim \
+      dbus mesa ttf-dejavu \
+      pipewire wireplumber gst-plugin-pipewire gst-plugins-base \
+      python python-gobject python-cairo python-pillow python-numpy python-pywayland \
+      wlr-protocols plasma-wayland-protocols wayland-protocols \
+      gtk3 pkgconf \
+ && rm -rf /var/cache/pacman/pkg/* /var/lib/pacman/sync/*
+
+# The compositors carry a file capability (nice) that a container without capabilities may not start.
+RUN for f in sway labwc kwin_wayland; do setcap -r "/usr/bin/$f" || true; done
+
+RUN useradd -m -u 1000 rig \
+ && mkdir -p /opt/protocols \
+ && python -m pywayland.scanner -o /opt/protocols/rigproto \
+      -i /usr/share/wayland/wayland.xml \
+         /usr/share/wlr-protocols/unstable/wlr-virtual-pointer-unstable-v1.xml \
+         /usr/share/plasma-wayland-protocols/fake-input.xml \
+ && touch /opt/protocols/rigproto/__init__.py
+
+ENV PYTHONPATH=/opt/protocols PYTHONDONTWRITEBYTECODE=1
+USER rig

@@ -1,0 +1,27 @@
+#!/usr/bin/env python3
+"""A microphone that is a file: $STAND_INS/microphone.raw, 16 kHz mono s16, then silence for ever.
+
+Paced like a real one. Notes in $STAND_INS/log when it opened and when the file was over."""
+import os, sys, time
+
+folder = os.environ["STAND_INS"]
+assert {"--raw", "--rate=16000", "--channels=1", "--format=s16", "-"} <= set(sys.argv), sys.argv
+
+
+def note(what):
+    with open(f"{folder}/log", "a") as log:
+        print(what, time.monotonic(), os.getpid(), file=log)
+
+
+note("mic-open")
+sound = open(f"{folder}/microphone.raw", "rb").read()
+CHUNK = 640  # 20 ms
+start, count = time.monotonic(), 0
+while True:
+    piece = sound[count * CHUNK:(count + 1) * CHUNK]
+    count += 1
+    # A real one hands over sound that is past.
+    time.sleep(max(0, start + count * 0.02 - time.monotonic()))
+    os.write(1, piece.ljust(CHUNK, b"\0"))
+    if count * CHUNK >= len(sound) > (count - 1) * CHUNK:
+        note("mic-said")
