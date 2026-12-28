@@ -568,9 +568,14 @@ impl Reply {
 
     /// Adds what comes next to `text`. False at the end.
     fn more(&mut self, text: &mut Vec<u8>) -> Result<bool> {
+        let known = text.len();
         self.body.decode(&mut self.raw, text)?;
         if self.body == Body::Left(0) {
             return Ok(false);
+        }
+        // It came together with the head: nothing more may come for a long time.
+        if text.len() > known {
+            return Ok(true);
         }
         let mut bytes = [0; 8192];
         let count = self.stream.read(&mut bytes)?;

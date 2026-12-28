@@ -127,12 +127,13 @@ fn serve(mut stream: TcpStream, seen: &Mutex<Seen>, manner: Manner) -> std::io::
         _ if first.starts_with("GET /api/event?") => {
             assert!(!first.contains("reasoning") && first.contains("types=session.text.delta&"));
             write!(stream, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")?;
-            event(&mut stream, "server.connected", json!({}))?;
             let asked = || {
                 let seen = seen.lock().unwrap();
                 seen.requests.iter().filter(|(line, _)| line.ends_with("/prompt")).count()
             };
+            // Whoever is greeted may ask at once.
             let before = asked();
+            event(&mut stream, "server.connected", json!({}))?;
             while asked() == before {
                 std::thread::sleep(Duration::from_millis(2));
             }
@@ -485,4 +486,24 @@ fn models_have_two_parts() {
     assert!(
         parse_model("gpt").is_err() && parse_model("/x").is_err() && parse_model("x/").is_err()
     );
+}
+
+#[test]
+fn a_greeting_that_comes_with_the_head_is_heard_at_once() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = Server { address: listener.local_addr().unwrap(), login: String::new() };
+    let (done, wait) = channel::<()>();
+    let greeter = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = stream.read(&mut [0; 4096]).unwrap();
+        let all = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n10\r\ndata: {\"type\":1}\r\n2\r\n\n\n\r\n";
+        stream.write_all(all).unwrap();
+        // Nothing more comes, but the line stays open.
+        let _ = wait.recv();
+    });
+    let began = Instant::now();
+    assert!(Events::open(&server).is_ok());
+    assert!(began.elapsed() < Duration::from_secs(5), "after {:?}", began.elapsed());
+    drop(done);
+    greeter.join().unwrap();
 }
