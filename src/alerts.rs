@@ -13,7 +13,7 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 
 use crate::control;
-use crate::message::{MAX_TEXT, Note, Post, Request};
+use crate::message::{MAX_TEXT, Mood, Note, Post, Request};
 
 const LOOK: Duration = Duration::from_secs(60);
 /// While a warning is out: it should go soon after the user did something about it.
@@ -72,7 +72,8 @@ fn look_after(post: &Post, battery: bool, disk: bool) {
 
 fn warning(key: &str, from: &str, text: String, stays: bool) -> Request {
     let seconds = stays.then_some(0.0);
-    Request::Say(Note { text, from: Some(from.into()), key: Some(key.into()), seconds })
+    let (from, key) = (Some(from.into()), Some(key.into()));
+    Request::Say(Note { text, from, key, seconds, mood: Mood::Plain })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -318,6 +319,7 @@ fn run_note(run: &Run) -> Note {
         from: Some(control::name(&run.name)),
         key: Some(control::name(&format!("github:{}", run.repo))),
         seconds: None,
+        mood: Mood::Sad,
     }
 }
 

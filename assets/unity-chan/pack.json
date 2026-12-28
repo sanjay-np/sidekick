@@ -610,6 +610,349 @@
         119,
         135
       ]
+    },
+    "turn": {
+      "sheet": "turn.png",
+      "cell": [
+        352,
+        392
+      ],
+      "columns": 3,
+      "frames": 7,
+      "fps": 14,
+      "loop": false,
+      "anchor": [
+        192,
+        376
+      ],
+      "head": [
+        115,
+        56,
+        119,
+        135
+      ]
+    },
+    "rock": {
+      "sheet": "rock.png",
+      "cell": [
+        312,
+        392
+      ],
+      "columns": 8,
+      "frames": 48,
+      "fps": 12,
+      "loop": false,
+      "anchor": [
+        208,
+        376
+      ],
+      "head": [
+        131,
+        56,
+        119,
+        135
+      ]
+    },
+    "sneeze": {
+      "sheet": "sneeze.png",
+      "cell": [
+        360,
+        392
+      ],
+      "columns": 7,
+      "frames": 38,
+      "fps": 12,
+      "loop": false,
+      "anchor": [
+        224,
+        376
+      ],
+      "head": [
+        147,
+        56,
+        119,
+        135
+      ]
+    },
+    "trip": {
+      "sheet": "trip.png",
+      "cell": [
+        352,
+        400
+      ],
+      "columns": 8,
+      "frames": 49,
+      "fps": 12,
+      "loop": false,
+      "anchor": [
+        200,
+        376
+      ],
+      "head": [
+        148,
+        55,
+        116,
+        136
+      ]
+    },
+    "cheer": {
+      "sheet": "cheer.png",
+      "cell": [
+        312,
+        408
+      ],
+      "columns": 7,
+      "frames": 30,
+      "fps": 12,
+      "loop": false,
+      "anchor": [
+        200,
+        392
+      ],
+      "head": [
+        123,
+        72,
+        119,
+        135
+      ]
+    },
+    "slump": {
+      "sheet": "slump.png",
+      "cell": [
+        352,
+        392
+      ],
+      "columns": 7,
+      "frames": 37,
+      "fps": 12,
+      "loop": false,
+      "anchor": [
+        208,
+        376
+      ],
+      "head": [
+        131,
+        56,
+        119,
+        135
+      ]
+    },
+    "nightwave": {
+      "sheet": "nightwave.png",
+      "cell": [
+        312,
+        392
+      ],
+      "columns": 7,
+      "frames": 34,
+      "fps": 12,
+      "loop": false,
+      "anchor": [
+        200,
+        376
+      ],
+      "head": [
+        123,
+        56,
+        119,
+        135
+      ]
+    },
+    "nod": {
+      "sheet": "nod.png",
+      "cell": [
+        368,
+        336
+      ],
+      "columns": 8,
+      "frames": 54,
+      "fps": 12,
+      "loop": false,
+      "anchor": [
+        208,
+        320
+      ],
+      "head": [
+        138,
+        64,
+        119,
+        133
+      ]
+    },
+    "talk": {
+      "sheet": "talk.png",
+      "cell": [
+        304,
+        392
+      ],
+      "columns": 7,
+      "frames": 32,
+      "fps": 12,
+      "loop": false,
+      "anchor": [
+        200,
+        376
+      ],
+      "head": [
+        123,
+        56,
+        119,
+        135
+      ],
+      "hold": [
+        4,
+        28
+      ]
+    },
+    "sittalk": {
+      "sheet": "sittalk.png",
+      "cell": [
+        312,
+        328
+      ],
+      "columns": 6,
+      "frames": 32,
+      "fps": 12,
+      "loop": false,
+      "anchor": [
+        200,
+        312
+      ],
+      "head": [
+        130,
+        56,
+        119,
+        133
+      ],
+      "hold": [
+        4,
+        28
+      ]
+    },
+    "hark": {
+      "sheet": "hark.png",
+      "cell": [
+        320,
+        392
+      ],
+      "columns": 7,
+      "frames": 36,
+      "fps": 12,
+      "loop": false,
+      "anchor": [
+        192,
+        376
+      ],
+      "head": [
+        115,
+        56,
+        119,
+        135
+      ],
+      "hold": [
+        6,
+        30
+      ]
+    },
+    "sithark": {
+      "sheet": "sithark.png",
+      "cell": [
+        328,
+        328
+      ],
+      "columns": 6,
+      "frames": 36,
+      "fps": 12,
+      "loop": false,
+      "anchor": [
+        200,
+        312
+      ],
+      "head": [
+        130,
+        56,
+        119,
+        133
+      ],
+      "hold": [
+        6,
+        30
+      ]
+    },
+    "sitread": {
+      "sheet": "sitread.png",
+      "cell": [
+        312,
+        328
+      ],
+      "columns": 9,
+      "frames": 69,
+      "fps": 12,
+      "loop": false,
+      "anchor": [
+        208,
+        312
+      ],
+      "head": [
+        138,
+        56,
+        119,
+        133
+      ],
+      "hold": [
+        11,
+        59
+      ]
+    },
+    "sittea": {
+      "sheet": "sittea.png",
+      "cell": [
+        304,
+        328
+      ],
+      "columns": 10,
+      "frames": 81,
+      "fps": 12,
+      "loop": false,
+      "anchor": [
+        208,
+        312
+      ],
+      "head": [
+        138,
+        56,
+        119,
+        133
+      ],
+      "hold": [
+        11,
+        71
+      ]
+    },
+    "sitlaptop": {
+      "sheet": "sitlaptop.png",
+      "cell": [
+        312,
+        328
+      ],
+      "columns": 8,
+      "frames": 57,
+      "fps": 12,
+      "loop": false,
+      "anchor": [
+        208,
+        312
+      ],
+      "head": [
+        138,
+        56,
+        119,
+        133
+      ],
+      "hold": [
+        11,
+        47
+      ]
     }
   }
 }

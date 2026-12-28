@@ -14,7 +14,7 @@ use std::time::Duration;
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::message::{Note, Request};
+use crate::message::{Mood, Note, Request};
 use crate::{chat, control};
 
 /// The longest an agent has to wait for us.
@@ -225,13 +225,14 @@ impl Turns {
             None => Session { agent, id, began: None, asking: Vec::new(), told: false },
         };
         let key = control::name(&format!("{}:{}", agent.name().to_lowercase(), session.id));
-        let say = |what: &str, seconds| {
+        let say = |what: &str, seconds, mood| {
             let place = if folder.is_empty() { String::new() } else { format!(" in {folder}") };
             Some(Request::Say(Note {
                 text: format!("{} {what}{place}", agent.name()),
                 from: Some(agent.name().to_owned()),
                 key: Some(key.clone()),
                 seconds,
+                mood,
             }))
         };
         let mut news = None;
@@ -247,8 +248,8 @@ impl Turns {
                     session.asking.push(by);
                 }
             }
-            Event::Needs => news = say("needs your OK", Some(0.0)),
-            Event::Waits => news = say("is waiting for you", Some(0.0)),
+            Event::Needs => news = say("needs your OK", Some(0.0), Mood::Plain),
+            Event::Waits => news = say("is waiting for you", Some(0.0), Mood::Plain),
             // The others may still be asking.
             Event::Answered => session.asking.retain(|other| *other != by),
             Event::Stopped => {
@@ -258,8 +259,11 @@ impl Turns {
             Event::Done | Event::Failed => {
                 session.asking.clear();
                 if session.began.take().is_some_and(|began| now - began >= self.after) {
-                    let done = event == Event::Done;
-                    news = say(if done { "has finished" } else { "stopped with an error" }, None);
+                    news = if event == Event::Done {
+                        say("has finished", None, Mood::Glad)
+                    } else {
+                        say("stopped with an error", None, Mood::Sad)
+                    };
                 }
             }
             Event::End => {
@@ -316,6 +320,11 @@ mod tests {
             from: Some("Claude".into()),
             key: Some("claude:a".into()),
             seconds,
+            mood: match text {
+                _ if text.contains("finished") => Mood::Glad,
+                _ if text.contains("error") => Mood::Sad,
+                _ => Mood::Plain,
+            },
         }))
     }
 

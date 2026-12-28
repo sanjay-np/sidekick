@@ -506,6 +506,245 @@ def make(body):
         add(pose, HEAD, 0, 0, 17 * pulse(t, 2.5, .12, .35, .15) * math.sin(TURN * (t - 2.5) / .27))
         return pose
 
+    # --- turning round: in the last picture she is the mirror image of the first, which the app then flips ---
+
+    RIGHT = Vector((math.cos(math.radians(30)), -math.sin(math.radians(30)), 0))  # of the picture
+    other_way = body.mirrored(idle0, FEET, RIGHT)
+
+    def turning(t):
+        share = smooth(t / .5)
+        pose = body.blend(idle0, other_way, share)
+        for s, late in (("L", .2), ("R", 0)):
+            step = math.sin(math.pi * min(max((t / .5 - late) / .8, 0), 1))
+            p, k, f = pose.feet[s]
+            pose.feet[s] = (p + Vector((0, 0, 3 * step)), k, f)
+        pose.root.z -= .8 * math.sin(math.pi * share)
+        replant(pose)
+        lead = math.sin(math.pi * min(t / .4, 1))  # her head goes first
+        add(pose, NECK, 0, 0, -8 * lead)
+        add(pose, HEAD, 2 * lead, 0, -10 * lead)
+        pose.face["EYE_blkShape"] = pulse(t, .08, .1, .05, .15)
+        return pose
+
+    # --- more habits, standing ---
+
+    behind = dict(L=(HIPS, (5, 12, 4), (1, .5, .2), (0, 40, 0)), R=(HIPS, (-5, 13, 3), (-1, .5, .2), (0, -40, 0)))
+    leisure = key(face=HUM, extra={HEAD: (-3, 5, 0), CHEST: (-4, 0, 0)}, hands=behind)
+
+    def rocking(t):
+        """On her heels and toes, hands behind her back, humming."""
+        pose = body.keys([(0, idle0), (.5, leisure), (3.4, leisure), (4, idle0)], t)
+        share = pulse(t, .4, .3, 2.4, .5)
+        lean = 6 * share * math.sin(TURN * (t - .5) / 1.45)
+        pivot = FEET + Vector((0, -11 if lean > 0 else -4, 0))
+        tilt = euler(x=lean)
+        pose.root = pivot + tilt @ (pose.root - pivot)
+        pose.turn = tilt @ pose.turn
+        pose.feet = {s: (pivot + tilt @ (p - pivot), k, tilt @ f) for s, (p, k, f) in pose.feet.items()}
+        replant(pose)
+        add(pose, HEAD, -.5 * lean, 5 * share * math.sin(TURN * (t - .6) / 2.9), 0)
+        return pose
+
+    TICKLE = {"EYE_blkShape": .75, "BLW_sadShape": 1.0, "BLW_boldShape": .5, "brows": 2.0, "MTH_oShape": .7}
+    ACHOO = {"EYE_dmgShape": 1.0, "BLW_angShape": .8, "MTH_aShape": 1.2, "MTH_gaspShape": .5}
+    SHY = {"EYE_blkShape": .3, "BLW_sadShape": 1.0, "BLW_boldShape": .5, "brows": 1.5, "MTH_smlShape": .8, "blush": 1.0}
+    to_face = dict(R=(CHEST, (-5, -15, 21), (-1, -.1, -.7), (0, 20, 0)), L=(CHEST, (5, -15, 21), (1, -.1, -.7), (0, -20, 0)))
+    tickle = key(face=TICKLE, extra={HEAD: (-8, 0, 0), CHEST: (-3, 0, 0)}, hands=glad)
+    tickle2 = key(root=(0, -4.5, 40), face=TICKLE | {"EYE_blkShape": 1.0, "MTH_aShape": .7}, extra={HEAD: (-16, 0, 0), CHEST: (-7, 0, 0)}, hands=glad)
+    achoo = key(root=(0, -4.5, 36), face=ACHOO, feet=apart, extra={HEAD: (22, 0, 0), CHEST: (14, 0, 0), SPINE: (6, 0, 0)}, hands=to_face)
+    shy = key(root=(0, -4.5, 38.9), face=SHY, extra={HEAD: (7, -5, 13), CHEST: (2, 0, 3), "bone_eye_L": (0, 0, -5), "bone_eye_R": (0, 0, -5)},
+              hands={"R": (CHEST, (-6, -14, 17), (-1, -.1, -.8), (0, 25, 0))})
+
+    def sneeze(t):
+        pose = body.keys([(0, idle0), (.35, tickle), (.55, tickle), (.85, tickle2), (1.05, tickle2), (1.15, achoo), (1.45, achoo),
+                          (1.85, shy), (2.6, shy), (3.08, idle0)], t)
+        add(pose, HEAD, 0, 2.5 * pulse(t, 1.15, .05, .1, .2) * math.sin(TURN * t * 8), 0)
+        return pose
+
+    # --- tripping over nothing, from the first picture of walk ---
+
+    onward = lambda pose: face_to(pose, 34)
+    lurch = onward(key(root=(0, -9, 36), turn=(24, 0, 0), face=GASP, extra={HEAD: (-14, 0, 0)},
+                       feet={"R": (idle0.feet["R"][0] + Vector((0, 9, 5)), idle0.feet["R"][1], idle0.feet["R"][2] @ euler(x=45))},
+                       hands={"L": (CHEST, (17, -20, 20), (1, 0, -.6), (0, 0, 0)), "R": (CHEST, (-17, -20, 22), (-1, 0, -.6), (0, 0, 0))}))
+    down = key(kneel, root=(4.5, 7, 17.5), feet=None, face=ACHOO, bones={SPINE: (16, 0, 0), SPINE1: (14, 0, 0), CHEST: (12, 0, 0), HEAD: (-14, 0, 0)},
+               hands={"L": (CHEST, (13, -17, 5), (1, .5, .2), (0, 0, 0)), "R": (CHEST, (-13, -17, 5), (-1, .5, .2), (0, 0, 0))})
+    dazed = key(kneel, feet=None, face=SHY | {"blush": .5, "MTH_oShape": .6}, bones={HEAD: (0, 8, -14)})
+    dusty = key(root=(0, -4.5, 38), turn=(5, 0, 0), face=SHY, extra={HEAD: (12, 0, 0), CHEST: (6, 0, 0)},
+                hands={"L": (HIPS, (12, -9, 0), (1, .5, .1), (0, 0, 0)), "R": (HIPS, (-12, -9, 0), (-1, .5, .1), (0, 0, 0))})
+
+    def tripping(t):
+        pose = body.keys([(0, walk(0)), (.25, lurch), (.5, down), (.85, down), (1.3, dazed), (1.9, dazed), (2.4, rise), (2.8, dusty),
+                          (3.5, dusty), (4.0, idle0)], t)
+        pat = pulse(t, 2.75, .1, .5, .15) * math.sin(TURN * (t - 2.75) / .25)
+        for s, sign in (("Left", 1), ("Right", -1)):  # one hand after the other
+            add(pose, f"Character1_{s}ForeArm", 13 * pat * sign, 0, 0)
+        add(pose, HEAD, 0, 0, 14 * pulse(t, 1.35, .15, .25, .15) * math.sin(TURN * (t - 1.35) / .3))
+        return pose
+
+    # --- good news and bad ---
+
+    fists = {"L": (CHEST, (17, -6, 34), (1, -.2, -.3), (0, 0, 0)), "R": (CHEST, (-19, -2, 34), (-1, -.1, -.3), (0, 0, 0))}
+    crouch = key(root=(0, -4.5, 35), face=JOY, feet=apart, extra={HEAD: (8, 0, 0), CHEST: (6, 0, 0)}, hands=glad)
+    leap = key(root=(0, -4.5, 49), face=JOY, sleeves=(5, 4), extra={HEAD: (-8, 6, 0), CHEST: (-6, 0, 0)}, hands=fists,
+               feet={s: (p + Vector((0, 4 if s == "L" else 1, 8 if s == "L" else 6)), k, f @ euler(x=30)) for s, (p, k, f) in idle0.feet.items()})
+    leap2 = leap.copy()
+    add(leap2, HEAD, 0, -13, 0)
+    proudly = key(root=(0, -4.5, 39), face=BEAM, extra={HEAD: (-4, 5, 0), CHEST: (-4, 0, 0)}, hands=glad)
+
+    def cheering(t):
+        return body.keys([(0, idle0), (.28, crouch), (.5, leap), (.75, crouch), (.97, leap2), (1.22, crouch), (1.5, proudly), (2.0, proudly),
+                          (2.42, idle0)], t)
+
+    GLUM = {"EYE_blkShape": .45, "BLW_sadShape": 1.4, "BLW_boldShape": .8, "brows": 3.0, "MTH_frownShape": .7}
+    limp = {"L": (HIPS, (14, -7, -6), (1, .8, 0), (0, 0, 0)), "R": (HIPS, (-14, -7, -6), (-1, .8, 0), (0, 0, 0))}
+    startled = key(root=(0, -4.5, 40), face=DISMAY, extra={HEAD: (-6, 0, 0), CHEST: (-4, 0, 0)}, hands=glad)
+    slumped = key(root=(0, -4.5, 36.8), turn=(4, 0, 0), face=GLUM, feet=apart, hands=limp,
+                  extra={HEAD: (19, 4, 0), NECK: (6, 0, 0), CHEST: (12, 0, 0), SPINE1: (6, 0, 0),
+                         "Character1_LeftShoulder": (0, 9, 0), "Character1_RightShoulder": (0, -9, 0)})
+
+    def slump(t):
+        pose = body.keys([(0, idle0), (.25, startled), (.55, startled), (1.1, slumped), (2.4, slumped), (3.0, idle0)], t)
+        sigh = pulse(t, 1.2, .35, .1, .5)
+        add(pose, CHEST, -5 * sigh, 0, 0)
+        add(pose, HEAD, 2 * sigh, 0, 0)
+        return pose
+
+    # --- late at night ---
+
+    tired = key(root=(0, -4.5, 39), face=drowsy | {"blush": .5}, extra={HEAD: (5, -10, 0), CHEST: (1, -4, 4)},
+                hands={"L": (CHEST, (22, -9, 22), (1, -.2, -1), (0, -10, 0)), "R": (CHEST, (-9, -13, 9), (-1, 0, -.6), (0, 0, 0))})
+
+    def nightwave(t):
+        pose = body.keys([(0, idle0), (.6, tired), (2.1, tired), (2.75, idle0)], t)
+        swing = pulse(t, .5, .3, 1.2, .4) * math.sin(TURN * (t - .6) / .75)
+        add(pose, "Character1_LeftForeArm", 0, 17 * swing, 0)
+        add(pose, "Character1_LeftHand", 0, 8 * swing, 0)
+        add(pose, HEAD, 1.5 * swing, 0, 0)
+        pose.face["EYE_blkShape"] = max(pose.face.get("EYE_blkShape", 0), pulse(t, 1.2, .3, .35, .3))
+        return pose
+
+    # --- nodding off: from the first picture of sit to that of sleep ---
+
+    rubbing = key(seated, feet=None, face={"EYE_blkShape": .8, "BLW_rlxShape": 1.0, "MTH_oShape": .5}, extra={HEAD: (5, -6, 0)},
+                  hands={"R": (CHEST, (-7, -14, 24), (-1, -.1, -.7), (0, 25, 0))})
+    gaping = key(seated, feet=None, face=gape, extra={HEAD: (-7, 3, 0), CHEST: (-4, 0, 0)}, hands=to_mouth)
+    heavy = doze(awake=.45)
+    heavy.face = drowsy | {"EYE_blkShape": .85}
+    jolt = doze(awake=1)
+    jolt.face = drowsy | {"EYE_blkShape": .35, "blush": .4}
+
+    def nod(t):
+        pose = body.keys([(0, seated), (.45, gaping), (1.0, gaping), (1.4, rubbing), (2.2, rubbing), (2.8, heavy), (3.1, heavy), (3.3, jolt),
+                          (3.6, jolt), (4.5, asleep)], t)
+        rub = pulse(t, 1.4, .1, .55, .15) * math.sin(TURN * (t - 1.4) / .27)
+        add(pose, "Character1_RightForeArm", 0, 7 * rub, 0)
+        add(pose, HEAD, 0, 1.5 * rub, 0)
+        return pose
+
+    # --- in the chat: she speaks, and she listens with a hand at her ear ---
+
+    EASE = 1 / 3
+    # Two pictures each.
+    VOWELS = [("a", .8), ("i", .7), ("a", .4), ("o", .8), ("", 0), ("e", .7), ("a", .9), ("u", .7), ("i", .5), ("o", .6), ("a", .6), ("", 0)]
+
+    def speaking(base, telling):
+        def pose(t):
+            share = pulse(t, 0, EASE, 2, EASE)
+            result = body.blend(base, telling, share)
+            phase = TURN * (t - EASE) / 2
+            add(result, HEAD, 2.5 * share * math.sin(2 * phase), 4 * share * math.sin(phase), 3 * share * math.sin(phase + 1))
+            add(result, "Character1_LeftForeArm", 0, 9 * share * math.sin(2 * phase + .5), 0)
+            vowel, size = VOWELS[int((t - EASE) * 6 + 1e-6) % 12] if EASE <= t < EASE + 2 - 1e-6 else ("", 0)
+            result.face = {k: v * (1 - share) for k, v in base.face.items()} | {"BLW_smlShape": .8, "EYE_smlShape": .15, "MTH_smlShape": .5 * share}
+            if vowel:
+                result.face[f"MTH_{vowel}Shape"] = size
+            result.face["EYE_blkShape"] = pulse(t, 1.4, .1, .04, .14)
+            return result
+        return pose
+
+    gesture = {"L": (CHEST, (19, -14, 13), (1, .2, -.8), (0, -30, 0)), "R": (CHEST, (-8, -13, 11), (-1, 0, -.6), (0, 0, 0))}
+    talk = speaking(idle0, key(extra={HEAD: (0, 0, -4)}, hands=gesture))
+    sittalk = speaking(seated, key(seated, feet=None, extra={HEAD: (0, 0, -3)}, hands={"L": gesture["L"]}))
+
+    EAGER = {"BLW_supShape": .7, "EYE_supShape": .2, "MTH_smlShape": .9}
+    at_ear = {"L": (CHEST, (19.5, -4, 28), (1, .1, -.8), (0, -15, 0))}
+
+    def harking(base, bent):
+        def pose(t):
+            share = pulse(t, 0, .5, 2, .42)
+            result = body.blend(base, bent, share)
+            phase = TURN * (t - .5) / 2
+            add(result, HEAD, 2 * share * math.sin(phase), 2 * share * math.sin(phase + 1), 0)
+            result.face["EYE_blkShape"] = result.face.get("EYE_blkShape", 0) + pulse(t, 1.7, .1, .04, .14)
+            return result
+        return pose
+
+    hark = harking(idle0, key(root=(.8, -4.5, 39), face=EAGER, extra={HEAD: (4, 9, -10), CHEST: (3, 5, 0)}, hands=at_ear))
+    sithark = harking(seated, key(seated, feet=None, face=EAGER, extra={HEAD: (4, 9, -4), CHEST: (3, 5, 0)}, hands=at_ear))
+
+    # --- sitting with a book, a cup or a laptop: out from behind her, for as long as she likes, and away again ---
+
+    TAKE, PUT = 11 / 12, 10 / 12
+
+    def pastime(name, bone, length, scene):
+        """scene(now) gives, at a moment of the round, face, extra rotations, wrists as for `key`, and the thing's place, rotation."""
+        fetch = {"L": (HIPS, (13, 10, 6), (1, .6, .3), (0, 0, 0)), "R": (HIPS, (-13, 6, 5), (-1, .6, .3), (0, 0, 0))}
+        reaching = key(seated, feet=None, extra={HEAD: (3, 4, 6), CHEST: (0, 0, 7)}, hands=fetch)
+
+        def at(now):
+            face, extra, hands, place, around = scene(now % length)
+            return key(seated, feet=None, face=face, extra=extra, hands=hands), Vector(place), around
+        begin, spot, around = at(0)
+
+        def pose(t):
+            if TAKE <= t < TAKE + length:
+                result, place, turn = at(t - TAKE)
+                size = 1.0
+            else:
+                left = t / TAKE if t < TAKE else 1 - (t - TAKE - length) / PUT
+                result = body.keys([(0, seated), (.38, reaching), (.5, reaching), (1, begin)], left)
+                share = smooth((left - .42) / .58)
+                place = Vector((15, 9, spot.z - 2)).lerp(spot, share) + Vector((5, 0, 0)) * math.sin(math.pi * share)
+                turn, size = NONE.slerp(around, share), .35 + .65 * smooth((left - .42) / .25)
+                if left < .42:
+                    return result
+            result.prop = (name, bone, place, turn, size)
+            return result
+        return pose
+
+    INTENT = {"EYE_blkShape": .38, "BLW_rlxShape": .5, "MTH_smlShape": .7}
+    AHH = {"EYE_smlShape": 1.0, "BLW_smlShape": 1.0, "BLW_rlxShape": .5, "MTH_smlShape": 1.0, "MTH_sml2Shape": .4, "blush": .7}
+
+    def reading(now):
+        line = (now % 1) if now < 3 else 0  # her eyes follow three lines, then she turns the page
+        leaf = pulse(now, 3.0, .3, .15, .35)
+        eyes = (4, 0, 4 - 8 * smooth(line / .8) + 8 * smooth((line - .8) / .2)) if now < 3 else (4, 0, 4)
+        face = INTENT | {"EYE_blkShape": .38 + .62 * pulse(now, 3.1, .1, .05, .15)}
+        extra = {HEAD: (10 + .8 * math.sin(TURN * now / 4), 2, 3 - 1.5 * leaf), "bone_eye_L": eyes, "bone_eye_R": eyes}
+        hands = {"L": (CHEST, (9.5, -14.5, 5), (1, .2, -.7), (0, -10, 0)),
+                 "R": (CHEST, (-9.5 + 9 * leaf, -14.5 + .8 * leaf, 5 + 5 * leaf), (-1, .2, -.7), (0, 10, 0))}
+        return face, extra, hands, (0, -17.5, 9), euler(x=-14)
+
+    def sipping(now):
+        up = pulse(now, .8, .6, .9, .6)
+        bliss = pulse(now, 1.2, .3, 2.3, .4)
+        face = {k: SMILE.get(k, 0) * (1 - bliss) + AHH.get(k, 0) * bliss for k in SMILE | AHH}
+        extra = {HEAD: (5 - 9 * up, 4 * pulse(now, 2.9, .4, .5, .5), 0), CHEST: (-2 * up - 3 * pulse(now, 2.8, .4, .2, .6), 0, 0)}
+        lift = Vector((0, 1.2, 10.5)) * up
+        place = Vector((0, -16.5, 11)) + lift
+        wrists = {"L": (CHEST, Vector((6, -14, 9)) + lift, (1, .1, -.7), (0, 0, 0)), "R": (CHEST, Vector((-6, -14, 9)) + lift, (-1, .1, -.7), (0, 0, 0))}
+        return face, extra, wrists, place, euler(x=-38 * pulse(now, 1.2, .3, .5, .3))
+
+    def typing(now):
+        rest = pulse(now, 2.0, .2, .45, .25)  # she stops to look at what she wrote
+        tap = lambda late: 1.3 * (1 - rest) * max(math.sin(TURN * (now * 3 - late)), 0)
+        face = INTENT | {"EYE_blkShape": .3 + .7 * pulse(now, 2.1, .1, .04, .14), "BLW_boldShape": .4}
+        extra = {HEAD: (9 - 4 * rest, 4 * rest, 0), "bone_eye_L": (3, 0, 0), "bone_eye_R": (3, 0, 0)}
+        hands = {"L": (HIPS, (6 - .8 * math.sin(TURN * now), -12, 9 + tap(0)), (1, .3, .1), (0, 0, 0)),
+                 "R": (HIPS, (-6 + .8 * math.sin(TURN * now), -12, 9 + tap(.5)), (-1, .3, .1), (0, 0, 0))}
+        return face, extra, hands, (0, -21, 6), NONE
+
     # --- sulk: on her knees with her back half turned, arms folded, cheeks puffed ---
 
     def grumpy(face, yaw, chin, roll=0, eyes=0, shrug=0, chest=-4):
@@ -702,9 +941,26 @@ def make(body):
         "think": Clip(36, 12, False, finish(think), settle=5, hold=(6, 30)),
         "sitthink": Clip(36, 12, False, finish(sitthink), start=4, settle=5, hold=(6, 30)),
         "dizzy": Clip(42, 12, False, finish(dizzy), settle=6),
+        "turn": Clip(7, 14, False, finish(turning), settle=3),
+        "rock": Clip(48, 12, False, finish(rocking), settle=6),
+        "sneeze": Clip(38, 12, False, finish(sneeze), settle=6),
+        "trip": Clip(49, 12, False, finish(tripping), settle=6),
+        "cheer": Clip(30, 12, False, finish(cheering), settle=5),
+        "slump": Clip(37, 12, False, finish(slump), settle=6),
+        "nightwave": Clip(34, 12, False, finish(nightwave), settle=6),
+        "nod": Clip(54, 12, False, finish(nod), settle=6),
+        "talk": Clip(32, 12, False, finish(talk), settle=4, hold=(4, 28)),
+        "sittalk": Clip(32, 12, False, finish(sittalk), start=3, settle=4, hold=(4, 28)),
+        "hark": Clip(36, 12, False, finish(hark), settle=5, hold=(6, 30)),
+        "sithark": Clip(36, 12, False, finish(sithark), start=4, settle=5, hold=(6, 30)),
+        "sitread": Clip(69, 12, False, finish(pastime("book", CHEST, 4, reading)), start=4, settle=5, hold=(11, 59)),
+        "sittea": Clip(81, 12, False, finish(pastime("cup", CHEST, 5, sipping)), start=4, settle=5, hold=(11, 71)),
+        "sitlaptop": Clip(57, 12, False, finish(pastime("laptop", HIPS, 3, typing)), start=4, settle=5, hold=(11, 47)),
     }
     for name in ("headphones", "dance"):  # their hair joins up with listen's first picture
         clips[name].joins = clips["listen"]
-    for name in ("sitdown", "sitblink", "sitlook", "sitsway", "sitpat", "sitthink"):
+    for name in ("sitdown", "sitblink", "sitlook", "sitsway", "sitpat", "sitthink", "sittalk", "sithark", "sitread", "sittea", "sitlaptop"):
         clips[name].joins = clips["sit"]
+    clips["nod"].joins = clips["sleep"]
+    clips["turn"].joins = Clip(1, 12, True, finish(lambda t: other_way.copy()))
     return clips

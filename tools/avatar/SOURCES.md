@@ -24,8 +24,10 @@ The licence forbids using her as training or input data for AI image generation.
 
 The pictures in `assets/unity-chan/` are rendered from these files. Walk, idle and land use her included motions;
 sit, sulk, sleep, wake, wave, happy, annoyed, held and most of fall and look are posed in `clips.py`.
-So are sitdown, sitblink, sitlook, sitsway, sitpat, sitthink, stretch, yawn, preen, pat, think and dizzy, and also
-headphones, listen and dance; the headphones are our own prop, modelled in code in `render.py`, not part of the official files.
+So are sitdown, sitblink, sitlook, sitsway, sitpat, sitthink, stretch, yawn, preen, pat, think and dizzy;
+turn, rock, sneeze, trip, cheer, slump, nightwave, nod, talk, sittalk, hark, sithark, sitread, sittea and sitlaptop; and also
+headphones, listen and dance. The headphones, the book, the cup and the laptop are our own props, modelled in code in
+`render.py` and `props.py`, not part of the official files.
 For annoyed, sulk, held, sleep and wake, `render.py` also makes stronger brows, cheeks, mouths and closed eyes out of
 her official face shapes, and deepens her painted blush.
 

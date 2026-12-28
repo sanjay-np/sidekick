@@ -18,14 +18,17 @@ made, sold or endorsed by Unity Technologies Japan.
 | Shake her or throw her hard | is dizzy for a moment |
 | Right-click her | opens her menu: talk, hide, do not disturb, size, quit |
 | Double-click her body | opens the chat, if it is switched on |
-| Leave for 10 minutes, or lock the screen | naps; wakes and waves when you return |
+| Leave for 10 minutes, or lock the screen | nods off; wakes and waves when you return |
 | Play music or a video | puts headphones on, listens, dances now and then |
 | Ignore her for an hour | waves twice, then sulks until you pet her or play music |
 
-In between she stretches, yawns, sees to her hair, or sits down and hums. While she looks for an answer in
-the chat, she has a hand at her chin.
+In between she stretches, yawns, sees to her hair, rocks on her heels, or sits down and hums.
+Sitting, she may take a book, a cup of tea or a tiny laptop. Once in a while she sneezes, or stumbles on a
+stroll. In the chat she cups her ear while you speak, has a hand at her chin while she looks for an answer,
+and talks along when it is read aloud.
 
-At night she strolls less, sits more, yawns more and naps sooner. Clicks beside her go to whatever is behind.
+In the morning she stretches and says hello. At night she strolls less, sits more, yawns more, naps sooner, and
+waves with her eyes half shut. Clicks beside her go to whatever is behind.
 
 For the music she asks your media players (MPRIS) only whether they play, never what.
 
@@ -38,7 +41,7 @@ make; sidekick say "build finished"
 sleep 240; sidekick say --from Kitchen "tea's ready"
 ```
 
-She waves and shows it in a bubble; click the bubble to close it. If you are away, she keeps it until
+She waves and shows it in a bubble, or cheers or hangs her head if you say it is good or bad news; click the bubble to close it. If you are away, she keeps it until
 you come back.
 
 | Command | |
@@ -46,6 +49,7 @@ you come back.
 | `sidekick say TEXT...` | `-` reads the text from stdin |
 | `sidekick say --for SECONDS ...` | how long it stays; `0` until you click it |
 | `sidekick say --key NAME ...` | a later note with the same key replaces this one |
+| `sidekick say --mood glad ...` | good news; `sad` for bad news |
 | `sidekick unsay NAME` | takes the note with that key back |
 | `sidekick quiet 30`, `sidekick quiet off` | holds notes for 30 minutes, or no longer |
 | `sidekick hide`, `sidekick show`, `sidekick quit` | |

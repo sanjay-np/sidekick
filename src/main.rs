@@ -35,7 +35,7 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use signal_hook::consts::{SIGINT, SIGTERM, SIGUSR1};
 
-use brain::{Brain, Settings, State};
+use brain::{Brain, Doing, Settings, State};
 use chat::Chat;
 use config::{Action, Config, MAX_HEIGHT, MIN_HEIGHT, Night, Replies};
 use desktop::{Button, Desktop, Event, Sprite, Watch};
@@ -60,6 +60,8 @@ const QUIET: f64 = 3600.0;
 const DOUBLE_CLICK: (f64, f64) = (0.4, 8.0);
 /// Logical pixels in a line of her answer, for the wheel.
 const CHAT_LINE: f64 = 20.0;
+/// When she says good morning, in minutes of the day.
+const MORNING: std::ops::Range<u32> = 5 * 60..11 * 60;
 /// Seconds between looks at the clock.
 const CLOCK: f64 = 30.0;
 
@@ -422,6 +424,7 @@ fn live(config: &Config) -> Result<()> {
         nap_after,
         night: config.night,
         clock: f64::NEG_INFINITY,
+        morning: false,
         dark: false,
         area: (width, height),
         art,
@@ -469,6 +472,7 @@ struct Life {
     night: Option<Night>,
     /// When the clock was last looked at, and whether it was night then.
     clock: f64,
+    morning: bool,
     dark: bool,
     area: (f64, f64),
     art: Art,
@@ -527,7 +531,7 @@ impl Life {
                 desktop.type_here(on)?;
                 self.talk.focused = on;
             }
-            self.brain.think(self.talk.open && self.talk.turn == Turn::Thinking, now);
+            self.brain.converse(self.doing(), now);
             self.brain.advance(now);
             let mut next = self.brain.next_change(now);
             // Pointers may report a thousand times a second: that is no reason to draw as often.
@@ -568,11 +572,29 @@ impl Life {
     fn look_at_clock(&mut self, desktop: &mut dyn Desktop, now: f64) {
         let Some(night) = self.night.filter(|_| now - self.clock >= CLOCK) else { return };
         self.clock = now;
-        let dark = minute_of_day().is_some_and(|minute| night.contains(minute));
+        let Some(minute) = minute_of_day() else { return };
+        let dark = night.contains(minute);
         if dark != self.dark {
             self.dark = dark;
             self.brain.night(dark, now);
             desktop.nap_after(if dark { self.nap_after / 2 } else { self.nap_after });
+        }
+        let morning = !dark && MORNING.contains(&minute);
+        if morning && !self.morning {
+            self.brain.morning();
+        }
+        self.morning = morning;
+    }
+
+    /// Her part in the conversation while the chat box is open.
+    fn doing(&self) -> Option<Doing> {
+        let talk = &self.talk;
+        match (talk.ear, talk.turn) {
+            _ if !talk.open => None,
+            (Ear::Opening | Ear::Open, _) => Some(Doing::Listens),
+            _ if talk.speaking => Some(Doing::Speaks),
+            (Ear::Thinking, _) | (_, Turn::Thinking) => Some(Doing::Thinks),
+            _ => None,
         }
     }
 

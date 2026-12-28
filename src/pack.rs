@@ -54,10 +54,25 @@ pub enum Clip {
     Pat,
     Think,
     Dizzy,
+    Turn,
+    Rock,
+    Sneeze,
+    Trip,
+    Cheer,
+    Slump,
+    Nightwave,
+    Nod,
+    Talk,
+    Sittalk,
+    Hark,
+    Sithark,
+    Sitread,
+    Sittea,
+    Sitlaptop,
 }
 
 impl Clip {
-    pub const COUNT: usize = 29;
+    pub const COUNT: usize = 44;
     pub const ALL: [Clip; Clip::COUNT] = [
         Clip::Idle,
         Clip::Walk,
@@ -88,6 +103,21 @@ impl Clip {
         Clip::Pat,
         Clip::Think,
         Clip::Dizzy,
+        Clip::Turn,
+        Clip::Rock,
+        Clip::Sneeze,
+        Clip::Trip,
+        Clip::Cheer,
+        Clip::Slump,
+        Clip::Nightwave,
+        Clip::Nod,
+        Clip::Talk,
+        Clip::Sittalk,
+        Clip::Hark,
+        Clip::Sithark,
+        Clip::Sitread,
+        Clip::Sittea,
+        Clip::Sitlaptop,
     ];
 
     pub fn name(self) -> &'static str {
@@ -121,6 +151,21 @@ impl Clip {
             Clip::Pat => "pat",
             Clip::Think => "think",
             Clip::Dizzy => "dizzy",
+            Clip::Turn => "turn",
+            Clip::Rock => "rock",
+            Clip::Sneeze => "sneeze",
+            Clip::Trip => "trip",
+            Clip::Cheer => "cheer",
+            Clip::Slump => "slump",
+            Clip::Nightwave => "nightwave",
+            Clip::Nod => "nod",
+            Clip::Talk => "talk",
+            Clip::Sittalk => "sittalk",
+            Clip::Hark => "hark",
+            Clip::Sithark => "sithark",
+            Clip::Sitread => "sitread",
+            Clip::Sittea => "sittea",
+            Clip::Sitlaptop => "sitlaptop",
         }
     }
 
@@ -133,11 +178,20 @@ impl Clip {
     pub fn is_seated(self) -> bool {
         use Clip::*;
         matches!(self, Sit | Sitdown | Sitblink | Sitlook | Sitsway | Sitpat | Sitthink)
+            || matches!(self, Sittalk | Sithark)
+            || self.is_pastime()
+    }
+
+    /// Whether she sits with something in her hands.
+    pub fn is_pastime(self) -> bool {
+        matches!(self, Clip::Sitread | Clip::Sittea | Clip::Sitlaptop)
     }
 
     /// Whether some of its frames may repeat for as long as it lasts.
-    fn holds(self) -> bool {
-        matches!(self, Clip::Pat | Clip::Sitpat | Clip::Think | Clip::Sitthink)
+    pub fn holds(self) -> bool {
+        use Clip::*;
+        matches!(self, Pat | Sitpat | Think | Sitthink | Talk | Sittalk | Hark | Sithark)
+            || self.is_pastime()
     }
 
     /// The clip shown when a folder lacks this one; `None` if every folder needs it.
@@ -151,6 +205,12 @@ impl Clip {
             // She only does these if she has her own pictures of it.
             Clip::Stretch | Clip::Yawn | Clip::Preen => Some(Clip::Idle),
             Clip::Pat | Clip::Think | Clip::Dizzy => Some(Clip::Idle),
+            Clip::Turn | Clip::Rock | Clip::Sneeze | Clip::Trip => Some(Clip::Idle),
+            Clip::Talk | Clip::Hark => Some(Clip::Idle),
+            Clip::Cheer | Clip::Slump | Clip::Nightwave => Some(Clip::Wave),
+            Clip::Nod => Some(Clip::Sleep),
+            Clip::Sittalk | Clip::Sithark => Some(Clip::Sit),
+            Clip::Sitread | Clip::Sittea | Clip::Sitlaptop => Some(Clip::Sit),
             Clip::Sitdown | Clip::Sitblink | Clip::Sitlook => Some(Clip::Sit),
             Clip::Sitsway | Clip::Sitpat | Clip::Sitthink => Some(Clip::Sit),
             _ => None,

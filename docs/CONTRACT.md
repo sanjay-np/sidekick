@@ -63,7 +63,12 @@ The parts of Sidekick meet here. Change this file first if a shared detail has t
 | `sitblink`, `sitlook`, `sitsway` | no | no | not done |
 | `stretch`, `yawn`, `preen` | no | no | not done |
 | `pat`, `sitpat`, `think`, `sitthink` | no, but may have `hold` | no | not done |
-| `dizzy` | no | no | not done |
+| `talk`, `sittalk`, `hark`, `sithark` | no, but may have `hold` | no | not done |
+| `sitread`, `sittea`, `sitlaptop` | no, but may have `hold` | no | not done |
+| `dizzy`, `rock`, `sneeze`, `trip` | no | no | not done |
+| `turn` | no | no | she turns at once |
+| `nod` | no | no | she sleeps at once |
+| `cheer`, `slump`, `nightwave` | no | no | `wave` |
 
 `walk` may carry `"stride": px`: how far she moves in one loop, so her feet don't slide.
 
@@ -153,7 +158,7 @@ With `--still` she naps only if `--nap-after` is given too.
 
 | Command | Meaning |
 |---|---|
-| `sidekick say [--from NAME] [--key KEY] [--for SECONDS] TEXT...` | she shows it in a bubble; `-` reads the text from stdin; `--for 0` stays until clicked |
+| `sidekick say [--from NAME] [--key KEY] [--for SECONDS] [--mood glad\|sad\|plain] TEXT...` | she shows it in a bubble; `-` reads the text from stdin; `--for 0` stays until clicked |
 | `sidekick unsay KEY` | takes that note back |
 | `sidekick hide`, `sidekick show` | |
 | `sidekick quiet [MINUTES\|off]` | hold notes, default 60 minutes |
@@ -168,7 +173,7 @@ Socket: `$XDG_RUNTIME_DIR/<session>.sock` (`/run/user/UID` when unset), `<sessio
 the only socket of this user there is. One JSON object a line each way:
 
 ```json
-{"cmd":"say","text":"build finished","from":"make","key":"build","seconds":10}
+{"cmd":"say","text":"build finished","from":"make","key":"build","seconds":10,"mood":"glad"}
 {"ok":true}
 {"ok":false,"error":"text is empty"}
 ```
@@ -187,6 +192,8 @@ project folder, never what was typed, answered or run.
 - A click on the bubble closes it.
 - Around a bubble: she gets up, walks at most 2.5 seconds towards the middle half of the screen if she
   is outside it, then waves and the bubble opens. She stays there while it is open.
+- `mood`: with `glad` news she cheers (`cheer`), with `sad` news she hangs her head (`slump`), instead of waving. A coding
+  agent that has finished is glad news; one that stopped with an error and a failed GitHub run are sad.
 
 ## Menu
 
@@ -221,9 +228,16 @@ Now and then she dances for a while. Little notes drift up beside her head.
   for a note, for music and to ask for attention, but goes to sleep where she sits.
 - While she sits she blinks, looks about (`sitlook`) or rocks and hums (`sitsway`), every few seconds. These start and end
   at the first picture of `sit`.
-- Standing, she stretches, yawns or sees to her hair (`preen`) every 35 to 110 seconds (`calm`: 90 to 240, `lively`: 15 to
-  45, at night 60 to 200): by day mostly the hair, at night mostly yawns, never the same twice in a row. After sitting
+- Standing, she stretches, yawns, sees to her hair (`preen`), rocks on her heels (`rock`) or, rarely, sneezes (`sneeze`), every 35 to 110 seconds (`calm`: 90 to 240, `lively`: 15 to
+  45, at night 60 to 200): by day mostly the hair and her heels, at night mostly yawns, never the same twice in a row. After sitting
   for more than 25 seconds she stretches every other time.
+- **Pastimes**: four times in ten that she sits down, she takes a book, a cup of tea or a tiny laptop (`sitread`, `sittea`,
+  `sitlaptop`) for 15 to 45 seconds, never the same twice in a row. She puts it away early for a note, music, the menu, a
+  click or a stroke, and when the user leaves.
+- `turn`: before she walks the other way; from the first picture of `idle` to its mirror image.
+- `trip`: on one stroll in 25, not at night, she stumbles after a few steps; it starts from the first picture of `walk`.
+- `nod`: when the user has left she sits down and nods off, from the first picture of `sit` to the first of `sleep`. Behind
+  a locked screen she sleeps at once.
 - None of that with `--still`, under an open menu or chat, or with a bubble open; blinking and looking about go on.
 
 ## Touch
@@ -233,7 +247,8 @@ Now and then she dances for a while. Little notes drift up beside her head.
   pointer that only passes is nothing.
 - **Dizzy**: shaken to and fro five times within 1.8 seconds while held, or thrown faster than 1800 pixels a second, she
   is `dizzy` once she has landed.
-- **Thinking**: while the chat box is open and an answer hasn't begun, she has a hand at her chin (`think`, `sitthink`).
+- **In the chat**, while the box is open: a hand at her ear while the microphone is on (`hark`, `sithark`), a hand at her
+  chin until an answer begins (`think`, `sitthink`), and her mouth moves while it is read aloud (`talk`, `sittalk`).
 
 ## Attention
 
@@ -318,6 +333,10 @@ protocol and the measurements are in [VOICE-PLAN.md](VOICE-PLAN.md).
 ## Night
 
 Between `night = "22:00-07:00"` she strolls less, sits more and naps after half the usual time.
+When the user comes back she waves with her eyes half shut (`nightwave`).
+
+In the morning, from the end of the night but only between 5:00 and 11:00, she greets the user once: she stretches and
+waves, or just waves if she had been asleep. Not with `--still`, nor with `night = "off"`.
 
 ## `--log` lines (the test rigs read these)
 

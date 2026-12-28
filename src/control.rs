@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::chat::MAX_QUESTION;
 use crate::hook::{self, Report, Turns};
-use crate::message::{MAX_NAME, MAX_TEXT, Note, Post, Request};
+use crate::message::{MAX_NAME, MAX_TEXT, Mood, Note, Post, Request};
 
 /// Longest line she reads: the longest text with every character escaped fits in easily.
 const MAX_LINE: usize = 64 << 10;
@@ -30,7 +30,7 @@ const MAX_SECONDS: f64 = 7.0 * 24.0 * 3600.0;
 const USAGE: &str = "\
 Tell a running Sidekick something:
 
-  sidekick say [--from NAME] [--key KEY] [--for SECONDS] TEXT...
+  sidekick say [--from NAME] [--key KEY] [--for SECONDS] [--mood glad|sad] TEXT...
                          show a note (`-` reads it from stdin, `--for 0` keeps
                          it until it is clicked, `--` ends the options)
   sidekick unsay KEY     take the note with this key back
@@ -86,12 +86,14 @@ struct Line {
     #[serde(skip_serializing_if = "Option::is_none")]
     seconds: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    mood: Option<Mood>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     report: Option<Report>,
 }
 
 impl Line {
     fn new(cmd: Command) -> Line {
-        Line { cmd, text: None, from: None, key: None, seconds: None, report: None }
+        Line { cmd, text: None, from: None, key: None, seconds: None, mood: None, report: None }
     }
 
     /// Cleaned and checked. Both sides do this: the command to complain at once, and she because
@@ -202,6 +204,14 @@ fn parse(cmd: Command, args: &[String], stdin: &mut dyn Read) -> Result<Option<L
             "--from" if cmd == Command::Say => line.from = Some(value()?.to_owned()),
             "--key" if cmd == Command::Say => line.key = Some(value()?.to_owned()),
             "--for" if cmd == Command::Say => line.seconds = Some(number(value()?)?),
+            "--mood" if cmd == Command::Say => {
+                line.mood = Some(match value()? {
+                    "glad" => Mood::Glad,
+                    "sad" => Mood::Sad,
+                    "plain" => Mood::Plain,
+                    other => bail!("--mood is glad, sad or plain, not \"{other}\""),
+                });
+            }
             "--help" => return Ok(None),
             "--" => words.extend(args.by_ref()),
             _ if option.starts_with("--") => {
@@ -477,7 +487,7 @@ impl Ear {
 
     fn understand(&mut self, line: &[u8], now: f64) -> Result<Option<Request>> {
         let line = serde_json::from_slice::<Line>(line)?.checked()?;
-        let Line { cmd, text, from, key, seconds, report } = line;
+        let Line { cmd, text, from, key, seconds, mood, report } = line;
         if cmd == Command::Talk && !(self.chat && self.voice) {
             bail!("voice is off; the README tells how to switch it on");
         }
@@ -486,7 +496,8 @@ impl Ear {
         }
         Ok(Some(match cmd {
             Command::Say => {
-                Request::Say(Note { text: text.unwrap_or_default(), from, key, seconds })
+                let mood = mood.unwrap_or_default();
+                Request::Say(Note { text: text.unwrap_or_default(), from, key, seconds, mood })
             }
             Command::Unsay => Request::Unsay(key.unwrap_or_default()),
             Command::Hide => Request::Hide,
@@ -594,12 +605,16 @@ mod tests {
 
     #[test]
     fn say_takes_options_anywhere_until_two_dashes() {
-        let args = ["--from", "make", "build", "--key=b", "--for", "2.5", "is", "--", "--done"];
+        let args = [
+            "--from", "make", "build", "--key=b", "--for", "2.5", "--mood", "sad", "is", "--",
+            "--done",
+        ];
         let note = Note {
             text: "build is --done".into(),
             from: Some("make".into()),
             key: Some("b".into()),
             seconds: Some(2.5),
+            mood: Mood::Sad,
         };
         assert_eq!(request(Command::Say, &args, "").unwrap(), Request::Say(note));
         assert_eq!(request(Command::Say, &["-"], "a\nb\n").unwrap(), say("a\nb"));
@@ -637,6 +652,8 @@ mod tests {
             (Command::Say, &["--for", "NaN", "x"]),
             (Command::Say, &["--for", "inf", "x"]),
             (Command::Say, &["--loud", "x"]),
+            (Command::Say, &["--mood", "odd", "x"]),
+            (Command::Unsay, &["--mood", "sad", "x"]),
             (Command::Unsay, &[]),
             (Command::Unsay, &["a", "b"]),
             (Command::Unsay, &[""]),

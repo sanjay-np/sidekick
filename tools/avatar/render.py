@@ -23,6 +23,7 @@ from mathutils import Matrix, Vector
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import clips as clip_list  # noqa: E402
 import posing  # noqa: E402
+import props  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "work/model/Assets/UnityChan/SD Unity-chan 3D Model Data"
@@ -46,7 +47,7 @@ LOOK = {
 
 # px the outline sits behind its surface, so it can't poke through thin parts. On the face it must
 # not: there it also draws the mouth.
-OUTLINE_BACK = {"_head": 3.0, "_Fhair": 1.0, "_Fhair2": 1.0, "_body": 1.5, "_face": 0.0, "headphones": 1.0}
+OUTLINE_BACK = {"_head": 3.0, "_Fhair": 1.0, "_Fhair2": 1.0, "_body": 1.5, "_face": 0.0, "headphones": 1.0, "prop": .6}
 
 # Official material values: shade colours (sRGB), steps and feathers, outline colour and width.
 # Changed by eye to match the official picture: the hair's shade is warm instead of (.8, .8, 1), the
@@ -64,10 +65,12 @@ MATERIALS = {
     "mouth_mat": dict(shade1=(1, .859, .780), step1=.8, feather1=.334, shade2=(.925, .651, .563),
                       step2=.129, feather2=.108, line=None, width=0.0),
 }
-# The headphones, our own prop: plain colours, shaded and outlined like her clothes.
+# The headphones and what she holds, our own props: plain colours, shaded and outlined like her clothes.
 WHITE, ORANGE, TEAL, BROWN = (.985, .975, .96), (.98, .55, .12), (.10, .70, .90), (.33, .24, .23)
+RED = (.86, .24, .22)
 for name, color, line in (("white", WHITE, (.42, .33, .36)), ("orange", ORANGE, (.55, .25, .15)),
-                          ("teal", TEAL, (.1, .28, .4)), ("brown", BROWN, (.5, .5, .5))):
+                          ("teal", TEAL, (.1, .28, .4)), ("brown", BROWN, (.5, .5, .5)),
+                          ("red", RED, (.42, .1, .12))):
     MATERIALS[f"phones_{name}"] = dict(color=color, shade1=(.83, .84, .93), step1=.72, feather1=.12, shade2=(.66, .67, .82),
                                        step2=.25, feather2=.12, line=line, width=1.3)
 MATERIALS["brow_mat"] = MATERIALS["mouth_mat"]  # split off, so a face can darken the brows ("brows")
@@ -254,6 +257,38 @@ class Phones:
             middle = self.body.on_phones(place, turn, pose.phones, (0, 0, 0)) / 100
             around = turn["Character1_Head"] @ posing.euler(x=-pose.phones[3])
             obj.matrix_world = Matrix.LocRotScale(middle, around, None)
+
+
+class Held:
+    """The things she holds: each is shown when a pose asks for it, and where."""
+
+    def __init__(self, body):
+        self.body, self.things = body, {}
+
+    def make(self, name):
+        shape = props.PROPS[name]()
+        mesh = bpy.data.meshes.new(name)
+        mesh.from_pydata([p / 100 for p in shape.points], [], shape.faces)
+        order = list(dict.fromkeys(shape.kinds))
+        for kind in order:
+            mesh.materials.append(bpy.data.materials.new(f"phones_{kind}"))
+        mesh.uv_layers.new(name="flat")
+        for poly, kind, smooth in zip(mesh.polygons, shape.kinds, shape.smooth):
+            poly.material_index, poly.use_smooth = order.index(kind), smooth
+        obj = bpy.data.objects.new(name, mesh)
+        bpy.context.scene.collection.objects.link(obj)
+        return obj
+
+    def show(self, pose):
+        for name, objects in self.things.items():
+            wanted = pose.prop is not None and pose.prop[0] == name
+            for obj in objects:
+                obj.hide_render = not wanted
+                if wanted:
+                    _, bone, spot, around, size = pose.prop
+                    place, turn = self.body.solve(pose)
+                    where = self.body.point(place, turn, bone, spot) / 100
+                    obj.matrix_world = Matrix.LocRotScale(where, turn[bone] @ around, Vector((size,) * 3))
 
 
 def flat_image(name, color):
@@ -528,9 +563,11 @@ def main():
     names = list(clips) if args.clips == ["all"] else args.clips
 
     phones = None
+    held = Held(body)
 
     def show(pose):
         body.apply(pose)
+        held.show(pose)
         if phones:
             phones.show(pose)
         set_face(meshes, pose.face)
@@ -579,6 +616,12 @@ def main():
     for index, material in enumerate(prop.data.materials):
         prop.data.materials[index] = toons[material.name.split(".")[0]]
     phones = Phones(body, prop, hull)
+    for name in props.PROPS:
+        thing = held.make(name)
+        line = add_outline(thing, np.ones((2, 2)), look["outline"] / view.px, lines, view.forward * (OUTLINE_BACK["prop"] / view.px))
+        for index, material in enumerate(thing.data.materials):
+            thing.data.materials[index] = toons[material.name.split(".")[0]]
+        held.things[name] = (thing, line)
 
     camera = bpy.data.objects.new("camera", bpy.data.cameras.new("camera"))
     camera.data.type = "ORTHO"
@@ -611,7 +654,7 @@ def main():
         depth, soles = {}, []
         for pose in poses:
             show(pose)
-            for obj in meshes + ([prop] if pose.phones else []):
+            for obj in meshes + ([prop] if pose.phones else []) + ([held.things[pose.prop[0]][0]] if pose.prop else []):
                 points = world_vertices(obj)
                 depth.setdefault(obj.name, []).append(points[:, 2].min() * 100)
                 if obj.name == "_body":

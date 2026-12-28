@@ -5,10 +5,22 @@ use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
+use serde::{Deserialize, Serialize};
+
 /// Longest text a note keeps, in characters.
 pub const MAX_TEXT: usize = 400;
 /// Longest name of who sent it, and longest key.
 pub const MAX_NAME: usize = 60;
+
+/// How she takes what she tells.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mood {
+    #[default]
+    Plain,
+    Glad,
+    Sad,
+}
 
 /// Something she tells the user in a bubble.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -20,6 +32,7 @@ pub struct Note {
     pub key: Option<String>,
     /// How long to show it. None: as long as it takes to read. 0: until it is clicked away.
     pub seconds: Option<f64>,
+    pub mood: Mood,
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -47,11 +47,12 @@ class Pose:
     sleeves: tuple = (0.0, 0.0)  # cm the left and right cuff have slid down the forearm
     pinch: float = 1.0  # width of the ribbon ears where they are held
     phones: tuple = None  # headphones, from where they sit on her head: x, y, z, degrees back, cm spread
+    prop: tuple = None  # what she holds (props.py), bone, rest-pose point from the pelvis, rotation, size
     hang: float = 0.35  # share of the hair's rest direction that ignores how the head is tilted
 
     def copy(self):
         return Pose(self.root.copy(), self.turn.copy(), dict(self.bones), dict(self.feet),
-                    dict(self.face), self.wind, self.sleeves, self.pinch, self.phones, self.hang)
+                    dict(self.face), self.wind, self.sleeves, self.pinch, self.phones, self.prop, self.hang)
 
 
 class Body:
@@ -205,6 +206,22 @@ class Body:
             (p, k, f), (q, l, g) = a.feet[s], b.feet[s]
             out.feet[s] = (p.lerp(q, t), k.lerp(l, t), f.slerp(g, t))
             self.step(out, s, *out.feet[s])
+        return out
+
+    def mirrored(self, pose, floor, right):
+        """What a mirror shows of a pose: reflected in the upright plane through `floor` across `right`."""
+        angle = -2 * math.atan2(-right.y, right.x)
+        swing = euler(z=math.degrees(angle))
+        flip = lambda q: Quaternion((q.w, q.x, -q.y, -q.z))
+        across = lambda v: v - right * (2 * v.dot(right))
+        other = lambda name: (name.replace("Left", "*").replace("Right", "Left").replace("*", "Right")
+                              .replace("J_L_", "*").replace("J_R_", "J_L_").replace("*", "J_R_"))
+        out = pose.copy()
+        out.root = floor + across(pose.root - floor)
+        out.turn = swing @ flip(pose.turn)
+        out.bones = {name: flip(pose.bones.get(other(name), pose.bones[name])) for name in pose.bones}
+        out.feet = {"LR"[s == "L"]: (floor + across(p - floor), across(k), swing @ flip(f)) for s, (p, k, f) in pose.feet.items()}
+        out.sleeves = pose.sleeves[::-1]
         return out
 
     def keys(self, table, t):

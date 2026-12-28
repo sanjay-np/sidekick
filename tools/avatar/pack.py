@@ -10,7 +10,7 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parents[2]
 CLIPS = "idle walk sit sleep happy held fall land blink look wake wave annoyed".split()
 OPTIONAL = ("headphones listen dance sulk sitdown sitblink sitlook sitsway sitpat sitthink stretch yawn preen pat think "
-            "dizzy").split()  # left out if they were not rendered
+            "dizzy turn rock sneeze trip cheer slump nightwave nod talk sittalk hark sithark sitread sittea sitlaptop").split()  # left out if they were not rendered
 LICENCE = {
     "docs/EN_Unity-Chan License Terms and Condition_UCL3.0.pdf": "UCL3.0_EN.pdf",
     "docs/JP_Unity-Chan License Terms and Condition_UCL3.0.pdf": "UCL3.0_JP.pdf",

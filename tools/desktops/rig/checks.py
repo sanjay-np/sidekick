@@ -669,8 +669,22 @@ def touch_run():
         app.state("idle", 6, mark)
         return f"{app.states(mark)}"
 
+    def x3():
+        for mood, state in (("glad", "cheer"), ("sad", "slump")):
+            has(state)
+            app.rest()
+            mark = app.mark()
+            tell("say", "--for", "3", "--mood", mood, f"{mood} news")
+            app.state(state, 5, mark)
+            time.sleep(0.9)
+            save(f"x3-{state}", rig.shot())
+            app.wait(6, "the bubble to close", mark, event="bubble", open=False)
+            assert "wave" not in app.states(mark), f"states {app.states(mark)}"
+        return "cheers at good news, hangs her head at bad news"
+
     check("x", "leans into a hand on her head", x)
     check("x2", "is dizzy when shaken", x2)
+    check("x3", "good and bad news", x3)
     app.stop()
 
 
@@ -880,6 +894,9 @@ def nap_run():
         slept = time.monotonic() - app.began
         # X counts from the last input, which came just before the launch.
         assert slept >= 2.5, f"asleep after only {slept:.2f} s"
+        clips = json.loads((Path(PACK) / "pack.json").read_text())["clips"]
+        if "nod" in clips:
+            assert app.states()[-3:] == ["sitdown", "nod", "sleep"], f"states {app.states()}"
         time.sleep(1)
         assert app.last()["state"] == "sleep", f"she woke without input: {app.states()}"
         save("g-asleep", rig.shot())
@@ -1247,6 +1264,9 @@ def voice_run():
         time.sleep(1.2)
         shot = rig.shot()
         crop("w-listening", shot, box, 60)
+        clips = json.loads((Path(PACK) / "pack.json").read_text())["clips"]
+        if "hark" in clips:
+            app.state("hark", 2, mark)
         chat(mark, "the question to end by itself", 15, ear="thinking")
         silent("pw-record", "the microphone to close")
         chat(mark, "her to speak", 25, speaking=True)
@@ -1254,6 +1274,8 @@ def voice_run():
         assert [plain(t) for t in texts] == ["what is the difference between a cat and a dog"], f"she heard {texts}"
         time.sleep(0.3)
         crop("w-speaking", rig.shot(), app.log.since(mark, event="chat")[-1]["box"], 60)
+        if "talk" in clips:
+            app.state("talk", 3, mark)
         until(lambda: app.log.since(mark, event="chat")[-1]["speaking"] is False, 40, "her to finish")
         silent("pw-play", "the loudspeaker to be free")
         rate, size = int((sound / "speaker.rate").read_text()), (sound / "speaker.raw").stat().st_size
