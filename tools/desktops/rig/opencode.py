@@ -1,13 +1,13 @@
 """A pretended OpenCode server for the chat checks: it answers without any model.
 
 It writes where it is and its password to the file OpenCode uses, and one JSON line per request to stdout."""
-import base64, json, queue, sys, threading, time
+import base64, itertools, json, queue, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ANSWER = ["You asked", ": ", "%s\n", "This answer has no model behind it."]
 LONG = [f"line {i}\n" for i in range(60)]
-listeners, sessions = [], {}
+listeners, sessions, numbers = [], {}, itertools.count(1)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -38,7 +38,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({"data": body})
         if parts[:2] == ["api", "session"] and len(parts) > 2 and parts[2] in sessions:
             if parts[3:] == ["prompt"]:
-                threading.Thread(target=answer, args=(parts[2], body["text"]), daemon=True).start()
+                question = f"msg_{next(numbers)}"
+                threading.Thread(target=answer, args=(parts[2], question, body["text"]), daemon=True).start()
+                return self.reply({"data": {"id": question}})
             elif not parts[3:]:
                 return self.reply({"data": sessions[parts[2]]})
         elif parts != ["api", "session", "active"]:
@@ -63,10 +65,11 @@ class Handler(BaseHTTPRequestHandler):
             listeners.remove(mine)
 
 
-def answer(session, text):
+def answer(session, question, text):
     def tell(kind, **data):
         for listener in list(listeners):
             listener.put({"type": f"session.{kind}", "data": {"sessionID": session, **data}})
+    tell("inbox.delivered", inboxID=question)
     time.sleep(3 if "slow" in text else 0.8)
     tell("text.started")
     for piece in LONG if "long" in text else ANSWER:

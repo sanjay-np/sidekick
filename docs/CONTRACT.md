@@ -255,7 +255,9 @@ She talks through the user's own OpenCode 2 server on this computer.
 - Address and password come from `$XDG_STATE_HOME/opencode/service.json`, and only an address of this computer counts.
   They are never logged. If no server answers she runs `opencode service start`.
 - `GET /api/event` tells of all sessions: it is open only while she waits for an answer, and what belongs to another
-  session is dropped unread.
+  session is dropped unread. The end of a stopped answer can come after the next question was asked, so nothing counts
+  until `session.inbox.delivered` names her question; only a failure does, for a question can fail before that.
+- If she loses the thread in the middle of an answer she tells OpenCode to stop it.
 - What is said is never logged, `--log` included. It is kept by OpenCode, as all its sessions are.
 - She has one conversation at a time. Its id is in `$XDG_STATE_HOME/sidekick/chat.json`. "New chat" begins another.
 - The box: what the user last asked, her answer as it comes, and a line to type in. Enter sends. Escape stops an answer;

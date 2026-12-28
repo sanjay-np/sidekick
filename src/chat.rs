@@ -50,9 +50,10 @@ const MAX_LINE: usize = 1 << 20;
 const MAX_BODY: usize = 16 << 20;
 
 /// All she needs to know of a turn. Other events aren't even sent.
-const EVENTS: [&str; 7] = [
+const EVENTS: [&str; 8] = [
     "session.text.started",
     "session.text.delta",
+    "session.inbox.delivered",
     "session.execution.succeeded",
     "session.execution.failed",
     "session.execution.interrupted",
@@ -163,6 +164,8 @@ struct Worker {
 enum End {
     Done,
     Stopped,
+    /// OpenCode gave up, and says why.
+    Failed(String),
     /// She is leaving.
     Over,
 }
@@ -175,6 +178,7 @@ impl Worker {
                     let words = match self.answer(turn, &text) {
                         Ok(End::Done) => Words::Done,
                         Ok(End::Stopped) => Words::Stopped,
+                        Ok(End::Failed(why)) => Words::Failed(control::clean(&why, 300)),
                         Ok(End::Over) => return,
                         Err(error) => Words::Failed(control::clean(&format!("{error:#}"), 300)),
                     };
@@ -195,9 +199,30 @@ impl Worker {
         let server = self.server()?;
         let session = self.session(&server)?;
         // Listening comes before asking, so that nothing is missed.
-        let mut events = Events::open(&server)?;
+        let events = Events::open(&server)?;
+        let end = self.follow(&server, &session, events, turn, text);
+        if end.is_err() {
+            // Nobody listens any more, but OpenCode may still be answering.
+            let _ = server.call("POST", &format!("/api/session/{session}/interrupt"), None);
+        }
+        end
+    }
+
+    /// Asks, and passes on what is said until the answer ends.
+    fn follow(
+        &self,
+        server: &Server,
+        session: &str,
+        mut events: Events,
+        turn: u64,
+        text: &str,
+    ) -> Result<End> {
         let path = format!("/api/session/{session}");
-        server.call("POST", &format!("{path}/prompt"), Some(&json!({"text": text})))?;
+        let asked = server.call("POST", &format!("{path}/prompt"), Some(&json!({"text": text})))?;
+        let asked = inside(&asked)["id"].as_str().context("OpenCode didn't take the question")?;
+        // The end of an answer that was stopped can come late. All that comes before the agent has
+        // this question belongs to an older one.
+        let mut begun = false;
         let mut said = 0;
         loop {
             match self.inbox.try_recv() {
@@ -217,21 +242,27 @@ impl Worker {
                     return Ok(End::Over);
                 }
             }
-            let Some(event) = events.next(&session)? else { continue };
+            let Some(event) = events.next(session)? else { continue };
             let piece = match event.kind.as_str() {
+                "session.inbox.delivered" => {
+                    begun |= event.data.inbox.as_deref() == Some(asked);
+                    continue;
+                }
+                // This one counts at any time: a question can fail before the agent has it.
+                "session.execution.failed" => return Ok(End::Failed(explain(event.data.error))),
+                kind if !begun && kind.starts_with("session.") => continue,
                 "session.text.delta" => event.data.delta.unwrap_or_default(),
                 // A second part of the same answer.
                 "session.text.started" if said > 0 => "\n\n".into(),
                 "session.execution.succeeded" => {
                     // An empty answer looks like a fault: better to look what became of it.
                     if said == 0 {
-                        let text = last_answer(&server, &path)?;
+                        let text = last_answer(server, &path)?;
                         self.post.send(Request::Words(turn, Words::Piece(text)));
                     }
                     return Ok(End::Done);
                 }
                 "session.execution.interrupted" => return Ok(End::Stopped),
-                "session.execution.failed" => bail!("{}", explain(event.data.error)),
                 // Reading asks. Whatever it is, the answer is no.
                 "permission.asked" => {
                     let id = event.data.id.unwrap_or_default();
@@ -636,6 +667,9 @@ struct Data {
     #[serde(rename = "sessionID")]
     session: Option<String>,
     id: Option<String>,
+    /// Which question the agent has now.
+    #[serde(rename = "inboxID")]
+    inbox: Option<String>,
     delta: Option<String>,
     error: Option<Fault>,
     form: Option<Form>,

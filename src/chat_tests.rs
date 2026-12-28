@@ -18,6 +18,12 @@ struct Manner {
     mute: bool,
     /// Something asks for a permission and fills in a form.
     nosy: bool,
+    /// The end of an older answer comes only now.
+    late: bool,
+    /// It fails before the agent has the question.
+    lost: bool,
+    /// The line breaks in the middle of the answer.
+    cut: bool,
 }
 
 #[derive(Default)]
@@ -113,6 +119,11 @@ fn serve(mut stream: TcpStream, seen: &Mutex<Seen>, manner: Manner) -> std::io::
             seen.lock().unwrap().interrupted = true;
             reply("200 OK", &json!({"data": {"interrupted": true}}))
         }
+        _ if first.starts_with("POST") && first.ends_with("/prompt") => {
+            let seen = seen.lock().unwrap();
+            let count = seen.requests.iter().filter(|(line, _)| line.ends_with("/prompt")).count();
+            reply("200 OK", &json!({"data": {"id": format!("msg_{count}")}}))
+        }
         _ if first.starts_with("GET /api/event?") => {
             assert!(!first.contains("reasoning") && first.contains("types=session.text.delta&"));
             write!(stream, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")?;
@@ -127,6 +138,8 @@ fn serve(mut stream: TcpStream, seen: &Mutex<Seen>, manner: Manner) -> std::io::
             }
             let id = seen.lock().unwrap().session["id"].clone();
             let delta = |text: &str| json!({"sessionID": id, "delta": text});
+            let delivered =
+                |count: usize| json!({"sessionID": id, "inboxID": format!("msg_{count}")});
             // Someone else's secrets, before, between and after.
             event(
                 &mut stream,
@@ -134,6 +147,20 @@ fn serve(mut stream: TcpStream, seen: &Mutex<Seen>, manner: Manner) -> std::io::
                 json!({"sessionID": "ses_x", "delta": "SECRET"}),
             )?;
             piece(&mut stream, ": heartbeat\n\n")?;
+            if manner.late {
+                event(&mut stream, "session.inbox.delivered", delivered(before))?;
+                event(&mut stream, "session.text.started", json!({"sessionID": id}))?;
+                event(&mut stream, "session.text.delta", delta("OLD"))?;
+                event(&mut stream, "session.execution.interrupted", json!({"sessionID": id}))?;
+            }
+            if manner.lost {
+                let error = json!({"type": "unknown", "message": "Agent not found"});
+                let data = json!({"sessionID": id, "error": error});
+                event(&mut stream, "session.execution.failed", data)?;
+                // The line stays open: only what was said can end the turn.
+                std::thread::sleep(Duration::from_secs(30));
+            }
+            event(&mut stream, "session.inbox.delivered", delivered(before + 1))?;
             if manner.nosy {
                 event(&mut stream, "permission.asked", json!({"sessionID": id, "id": "per_1"}))?;
                 event(
@@ -159,6 +186,9 @@ fn serve(mut stream: TcpStream, seen: &Mutex<Seen>, manner: Manner) -> std::io::
                 event(&mut stream, "session.text.delta", long)?;
                 event(&mut stream, "session.text.started", json!({"sessionID": id}))?;
                 event(&mut stream, "session.text.delta", delta("👋"))?;
+            }
+            if manner.cut {
+                return Ok(());
             }
             if manner.endless {
                 loop {
@@ -322,6 +352,39 @@ fn stops_when_told() {
     std::thread::sleep(Duration::from_millis(300));
     drop((chat, requests));
     std::thread::sleep(Duration::from_millis(500));
+    assert!(fake.seen.lock().unwrap().interrupted);
+}
+
+#[test]
+fn the_late_end_of_an_older_answer_is_not_hers() {
+    let fake = Fake::new("late", Manner { late: true, ..Manner::default() });
+    let (chat, requests) = fake.chat("");
+    for turn in 1..=2 {
+        chat.ask(turn, "hello");
+        let (text, end) = answer(&requests, turn);
+        assert_eq!(end, Words::Done);
+        assert!(text.starts_with("Hi, ") && !text.contains("OLD"), "{text}");
+    }
+}
+
+#[test]
+fn a_question_can_fail_before_the_agent_has_it() {
+    let fake = Fake::new("lost", Manner { lost: true, ..Manner::default() });
+    let (chat, requests) = fake.chat("");
+    chat.ask(1, "hello");
+    assert_eq!(answer(&requests, 1).1, Words::Failed("Agent not found".into()));
+    // It is over: there is nothing to stop.
+    assert!(!fake.seen.lock().unwrap().interrupted);
+}
+
+#[test]
+fn an_answer_nobody_hears_is_stopped() {
+    let fake = Fake::new("cut", Manner { cut: true, ..Manner::default() });
+    let (chat, requests) = fake.chat("");
+    chat.ask(1, "hello");
+    let (text, end) = answer(&requests, 1);
+    assert!(text.starts_with("Hi, "), "{text}");
+    assert_eq!(end, Words::Failed("OpenCode's server hung up".into()));
     assert!(fake.seen.lock().unwrap().interrupted);
 }
 
