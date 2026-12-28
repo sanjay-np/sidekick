@@ -212,11 +212,14 @@ fn speaking(on: bool) -> Is {
 
 /// Plays the file, then stays open like a microphone does.
 const FILE: &str = "echo $$ >DIR/mic; cat DIR/in; exec sleep 60";
+/// Like a real one it goes on after that, with silence, however late the models are.
+const MICROPHONE: &str =
+    "echo $$ >DIR/mic; cat DIR/in; while sleep .05; do head -c 1600 /dev/zero; done";
 const TAPE: &str = "echo $$ >DIR/player; cat >>DIR/out";
 
 #[test]
 fn a_pause_ends_the_question() {
-    let rig = Rig::new("pause", Fakes::default(), &[FILE], &[]);
+    let rig = Rig::new("pause", Fakes::default(), &[MICROPHONE], &[]);
     rig.microphone(&[(1.0, false), (2.0, true), (0.8, false), (1.0, true), (5.0, false)]);
     rig.worker.listen();
     // Both parts, the short pause between them and a little around them.
@@ -293,7 +296,7 @@ fn words_are_kept_while_the_models_load() {
 
 #[test]
 fn another_program_is_tried_if_one_does_not_work() {
-    let rig = Rig::new("second", Fakes::default(), &["exit 1", FILE], &["exit 1", TAPE]);
+    let rig = Rig::new("second", Fakes::default(), &["exit 1", MICROPHONE], &["exit 1", TAPE]);
     rig.microphone(&[(1.0, true), (2.0, false)]);
     rig.worker.listen();
     assert_eq!(rig.news.wait(3), [Is::Listening, Is::Thinking, heard("13")]);
@@ -342,7 +345,7 @@ fn not_knowing_whether_it_is_muted_is_no_obstacle() {
         ("hanging", "exec sleep 60"),
         ("endless", "exec yes"),
     ] {
-        let rig = Rig::with_mute(name, Fakes::default(), &[mute], &[FILE], &[]);
+        let rig = Rig::with_mute(name, Fakes::default(), &[mute], &[MICROPHONE], &[]);
         rig.microphone(&[(1.0, true), (2.0, false)]);
         rig.worker.listen();
         assert_eq!(rig.news.wait(3), [Is::Listening, Is::Thinking, heard("13")], "{name}");
