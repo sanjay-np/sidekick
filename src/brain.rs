@@ -6,7 +6,7 @@ use crate::config::Activity;
 use crate::desktop::{Button, Event};
 use crate::message::Note;
 use crate::pack::{Body, Clip, Facing, Timing};
-use crate::physics::{Flight, Limits, Trail};
+use crate::physics::{Flight, Limits, Strokes, Trail};
 
 /// Pointer travel that turns a press into a drag.
 const DRAG_START: f64 = 6.0;
@@ -18,6 +18,22 @@ const WAVE_REST: f64 = 180.0;
 const TICK: f64 = 1.0 / 60.0;
 /// Slower than this when let go, she drops rather than being thrown.
 const THROW_SPEED: f64 = 60.0;
+/// Thrown faster than this, or shaken to and fro so often in so many seconds, she is dizzy once she
+/// stands again. A shake is at least this share of her height long.
+const DIZZY_SPEED: f64 = 1800.0;
+const SHAKES: usize = 5;
+const SHAKE_WINDOW: f64 = 1.8;
+const SHAKE: f64 = 0.3;
+/// The pointer strokes her head if it turns round on it so often in so many seconds, each time after
+/// this share of her height. Without another stroke for `PAT_REST` it is over.
+const RUBS: usize = 2;
+const RUB_WINDOW: f64 = 1.2;
+const RUB: f64 = 0.04;
+const PAT_REST: f64 = 0.6;
+/// More hearts so many seconds after the last ones, while it goes on.
+const MORE_HEARTS: f64 = 2.0;
+/// After sitting so long she may want to stretch.
+const LONG_SIT: f64 = 25.0;
 /// Most notes she remembers, the one she shows included.
 const MAX_NOTES: usize = 20;
 /// How long a note waits. A little over an hour: what was put away when an hour of hiding or quiet
@@ -195,6 +211,25 @@ pub struct Brain {
     /// When to blink or look around, and when to stroll or sit.
     small_at: f64,
     big_at: f64,
+    /// When she next stretches, yawns or sees to her hair, and what she would like to do then.
+    habit_at: f64,
+    habit: Option<Clip>,
+    /// What she did last, standing and sitting: never the same twice in a row.
+    last_habit: Option<Clip>,
+    last_seated: Option<Clip>,
+    /// When she sat down, and until when she would like to stay.
+    sat: f64,
+    seated: f64,
+    /// When she leaves the part of a clip that repeats.
+    leave: f64,
+    /// The pointer's strokes across and along her head, and when it last stroked it.
+    rub: [Strokes; 2],
+    rubbed: f64,
+    /// How she is shaken while held, and whether it was too much for her.
+    shake: [Strokes; 2],
+    dizzy: bool,
+    /// She thinks about an answer.
+    thinks: bool,
     away: bool,
     locked: bool,
     night: bool,
@@ -248,6 +283,18 @@ impl Brain {
             walk_to: x,
             small_at: 0.0,
             big_at: 0.0,
+            habit_at: f64::INFINITY,
+            habit: None,
+            last_habit: None,
+            last_seated: None,
+            sat: now,
+            seated: now,
+            leave: f64::INFINITY,
+            rub: Default::default(),
+            rubbed: f64::NEG_INFINITY,
+            shake: Default::default(),
+            dizzy: false,
+            thinks: false,
             away: false,
             locked: false,
             night: false,
@@ -273,6 +320,7 @@ impl Brain {
         brain.noticed(now);
         brain.plan_big(now);
         brain.idle(now);
+        brain.plan_habit(now);
         brain
     }
 
@@ -313,6 +361,7 @@ impl Brain {
     pub fn hide(&mut self, now: f64) {
         self.put_away(now);
         self.press = None;
+        self.dizzy = false;
         self.enter(State::Hidden, now + self.settings.hide_seconds, now);
     }
 
@@ -394,7 +443,7 @@ impl Brain {
 
     /// Some player began to play, or the last one stopped.
     pub fn music(&mut self, playing: bool, now: f64) {
-        if !self.body.listens {
+        if !self.owns(Clip::Listen) {
             return;
         }
         if playing && !self.music.is_on(now) {
@@ -414,7 +463,16 @@ impl Brain {
         if self.night != night {
             self.night = night;
             self.plan_big(now);
+            self.plan_habit(now);
             self.noticed(now);
+            self.react(now);
+        }
+    }
+
+    /// An answer in the chat is on its way, or no longer.
+    pub fn think(&mut self, on: bool, now: f64) {
+        if self.thinks != on {
+            self.thinks = on;
             self.react(now);
         }
     }
@@ -434,6 +492,8 @@ impl Brain {
             }
         } else {
             self.big_at = self.big_at.max(now + 2.0);
+            self.habit_at = self.habit_at.max(now + 2.0);
+            self.seated = self.seated.max(now + 1.0);
         }
         self.react(now);
     }
@@ -443,7 +503,7 @@ impl Brain {
         self.petted
     }
 
-    /// `on_head` tells whether the pointer is over her head; it only matters for presses.
+    /// `on_head` tells whether the pointer is over her head; it matters for presses and moves.
     pub fn handle(&mut self, event: &Event, on_head: bool, now: f64) {
         match *event {
             // The main loop opens the menu on it.
@@ -468,9 +528,19 @@ impl Brain {
                     self.trail.push(now, x, y);
                     if self.state == State::Clip(Clip::Held) {
                         (self.x, self.y) = self.hanging().clamp(x, y);
+                        let least = self.body.height * SHAKE;
+                        self.dizzy |=
+                            turns(&mut self.shake, (x, y), least, now, SHAKE_WINDOW) >= SHAKES;
                     } else if (x - press.x).hypot(y - press.y) > DRAG_START {
                         self.grab(x, y, now);
                     }
+                } else if on_head {
+                    let least = self.body.height * RUB;
+                    if turns(&mut self.rub, (x, y), least, now, RUB_WINDOW) >= RUBS {
+                        self.stroked(now);
+                    }
+                } else {
+                    self.rub = Default::default();
                 }
             }
             Event::Up { button: Button::Left, x, .. } => {
@@ -506,6 +576,7 @@ impl Brain {
         }
         match self.state {
             State::Clip(Clip::Idle) if self.press.is_none() => self.bored(now),
+            State::Clip(Clip::Sit) if self.press.is_none() => self.lounge(now),
             State::Clip(Clip::Walk) => {
                 let step = self.body.walk_speed * time;
                 let left = self.walk_to - self.x;
@@ -534,8 +605,21 @@ impl Brain {
             }
             State::Hidden if now >= self.until => self.summon(now),
             State::Clip(Clip::Wake) if now >= self.until => self.welcome(now),
-            // She doesn't get up under an open menu.
-            State::Clip(Clip::Sit) if now >= self.until && self.menu => self.until = now + 5.0,
+            State::Clip(Clip::Land) if now >= self.until && self.owns(Clip::Dizzy) => {
+                if std::mem::take(&mut self.dizzy) && !self.locked {
+                    self.play(Clip::Dizzy, now);
+                } else {
+                    self.idle(now);
+                }
+            }
+            State::Clip(Clip::Sitdown) if now >= self.until && self.backwards => {
+                self.idle(now);
+                if self.owns(Clip::Stretch) && now - self.sat > LONG_SIT && self.rng.chance(0.5) {
+                    (self.habit, self.habit_at) = (Some(Clip::Stretch), now);
+                }
+                self.bored(now);
+            }
+            State::Clip(clip) if now >= self.until && clip.is_seated() => self.sit_on(now),
             State::Clip(Clip::Headphones) if now >= self.until && self.backwards => {
                 self.plan_big(now);
                 self.noticed(now);
@@ -560,7 +644,8 @@ impl Brain {
         let timing = self.timing(self.clip());
         let frame = ((now - self.since) * timing.fps + 1e-6).floor() + 1.0;
         let mut next = self.until;
-        if timing.frames > 1 && (timing.loops || frame < f64::from(timing.frames)) {
+        let goes_on = timing.loops || timing.hold.is_some();
+        if timing.frames > 1 && (goes_on || frame < f64::from(timing.frames)) {
             next = next.min(self.since + frame / timing.fps);
         }
         if let Some(bubble) = &self.bubble {
@@ -572,11 +657,16 @@ impl Brain {
         match self.state {
             State::Thrown | State::Clip(Clip::Walk | Clip::Fall) => next.min(self.moved + TICK),
             State::Clip(Clip::Idle) if self.press.is_none() => {
-                let due = self.headphones_due().min(self.attention_due());
+                let due = self.headphones_due().min(self.attention_due()).min(self.habit_due());
                 next.min(self.small_at).min(self.big_due()).min(due)
             }
-            State::Clip(Clip::Sit | Clip::Sulk) => {
-                next.min(self.headphones_due()).min(self.attention_due())
+            State::Clip(Clip::Sit) if self.press.is_none() => {
+                let due = self.headphones_due().min(self.attention_due());
+                next.min(self.loop_end(self.small_at)).min(self.rise_due()).min(due)
+            }
+            State::Clip(Clip::Sulk) => next.min(self.headphones_due()).min(self.attention_due()),
+            State::Clip(Clip::Pat | Clip::Sitpat) if self.leave == f64::INFINITY => {
+                next.min(self.rubbed + PAT_REST)
             }
             _ => next,
         }
@@ -598,7 +688,15 @@ impl Brain {
         let timing = self.timing(self.clip());
         let frame = ((now - self.since) * timing.fps + 1e-6).max(0.0) as u64;
         let frames = u64::from(timing.frames);
-        let frame = if timing.loops { frame % frames } else { frame.min(frames - 1) };
+        let frame = match timing.hold.map(|(first, end)| (u64::from(first), u64::from(end))) {
+            Some((_, end)) if now >= self.leave - 1e-9 => {
+                let left = ((now - self.leave) * timing.fps + 1e-6).max(0.0) as u64;
+                (end + left).min(frames - 1)
+            }
+            Some((first, end)) if frame >= first => first + (frame - first) % (end - first),
+            _ if timing.loops => frame % frames,
+            _ => frame.min(frames - 1),
+        };
         (if self.backwards { frames - 1 - frame } else { frame }) as u32
     }
 
@@ -626,13 +724,20 @@ impl Brain {
         self.backwards = false;
         self.moved = now;
         self.telling = false;
+        self.leave = f64::INFINITY;
     }
 
-    /// Starts a clip. One that doesn't loop ends by itself, and with music she looks around after
-    /// every loop.
+    /// Has she pictures of her own for it?
+    fn owns(&self, clip: Clip) -> bool {
+        self.body.own[clip as usize]
+    }
+
+    /// Starts a clip. One that neither loops nor holds ends by itself, and with music she looks
+    /// around after every loop.
     fn play(&mut self, clip: Clip, now: f64) {
         let endless = clip.loops() && !matches!(clip, Clip::Listen | Clip::Dance);
         // A missing clip may be stood in for by one that loops: once through is enough.
+        let endless = endless || self.timing(clip).hold.is_some();
         let until = if endless { f64::INFINITY } else { now + self.timing(clip).length() };
         self.enter(State::Clip(clip), until, now);
     }
@@ -643,13 +748,109 @@ impl Brain {
         self.small_at = self.loop_end(now + wait);
         // Even when something is due, stand for a moment first.
         self.big_at = self.big_at.max(now + 1.0);
+        self.habit_at = self.habit_at.max(now + 1.0);
     }
 
     fn sit(&mut self, now: f64) {
-        self.play(Clip::Sit, now);
         let (low, high) = if self.night { (180.0, 600.0) } else { (15.0, 50.0) };
-        self.until = now + self.rng.between(low, high);
-        self.plan_big(self.until);
+        self.sat = now;
+        self.seated = now + self.rng.between(low, high);
+        self.plan_big(self.seated);
+        if self.owns(Clip::Sitdown) {
+            self.play(Clip::Sitdown, now);
+        } else {
+            self.sit_on(now);
+        }
+    }
+
+    /// Sits, or goes on sitting.
+    fn sit_on(&mut self, now: f64) {
+        self.play(Clip::Sit, now);
+        self.small_at = now + self.rng.between(2.0, 6.0);
+        self.seated = self.seated.max(now + 1.0);
+    }
+
+    /// Gets up: sitting down, played backwards.
+    fn rise(&mut self, now: f64) {
+        if self.owns(Clip::Sitdown) {
+            self.play(Clip::Sitdown, now);
+            self.backwards = true;
+        } else {
+            self.idle(now);
+        }
+    }
+
+    /// When she has sat long enough. She doesn't get up under an open menu.
+    fn rise_due(&self) -> f64 {
+        if self.menu { f64::INFINITY } else { self.loop_end(self.seated) }
+    }
+
+    /// Sitting about: is it time for something?
+    fn lounge(&mut self, now: f64) {
+        if self.react(now) {
+            // A nap or a note comes first.
+        } else if now >= self.rise_due() {
+            self.rise(now);
+        } else if now >= self.loop_end(self.small_at) {
+            let sway = if self.night || self.menu { 0.0 } else { 1.5 };
+            let clips = [(Clip::Sitblink, 6.0), (Clip::Sitlook, 2.5), (Clip::Sitsway, sway)];
+            match self.pick(&clips, self.last_seated) {
+                Some(clip) => {
+                    // Blinks may follow each other.
+                    if clip != Clip::Sitblink {
+                        self.last_seated = Some(clip);
+                    }
+                    self.play(clip, now);
+                }
+                None => self.small_at = f64::INFINITY,
+            }
+        }
+    }
+
+    /// One of these, more likely the greater its weight: neither the last one, nor one she has no
+    /// pictures of.
+    fn pick(&mut self, clips: &[(Clip, f64)], last: Option<Clip>) -> Option<Clip> {
+        let fits = |clip: Clip| self.owns(clip) && last != Some(clip);
+        let left: Vec<_> = clips.iter().filter(|(clip, _)| fits(*clip)).collect();
+        let mut at = self.rng.between(0.0, left.iter().map(|(_, weight)| weight).sum());
+        let picked = left.iter().find(|(_, weight)| {
+            at -= weight;
+            at < 0.0
+        });
+        picked.map(|(clip, _)| *clip)
+    }
+
+    fn plan_habit(&mut self, now: f64) {
+        let (low, high) = match self.settings.activity {
+            _ if self.night => (60.0, 200.0),
+            Activity::Calm => (90.0, 240.0),
+            Activity::Normal => (35.0, 110.0),
+            Activity::Lively => (15.0, 45.0),
+        };
+        self.habit_at = now + self.rng.between(low, high);
+    }
+
+    fn habit_due(&self) -> f64 {
+        if self.settings.still || self.menu || self.bubble.is_some() {
+            f64::INFINITY
+        } else {
+            self.loop_end(self.habit_at)
+        }
+    }
+
+    /// Small things she does for herself. At night she is mostly tired.
+    fn indulge(&mut self, now: f64) {
+        self.plan_habit(now);
+        let (yawn, preen, stretch) = if self.night { (5.0, 1.0, 1.0) } else { (1.0, 3.0, 2.0) };
+        let clips = [(Clip::Yawn, yawn), (Clip::Preen, preen), (Clip::Stretch, stretch)];
+        let last = self.last_habit;
+        let wanted = self.habit.take().filter(|clip| last != Some(*clip));
+        if let Some(clip) = wanted.or_else(|| self.pick(&clips, last)) {
+            self.last_habit = Some(clip);
+            self.play(clip, now);
+        } else {
+            self.idle(now);
+        }
     }
 
     fn plan_big(&mut self, now: f64) {
@@ -752,9 +953,9 @@ impl Brain {
         }
     }
 
-    /// The end of the idle loop that runs at `time`: small moves start from its first picture.
+    /// The end of the loop that runs at `time`: small moves start from its first picture.
     fn loop_end(&self, time: f64) -> f64 {
-        let length = self.timing(Clip::Idle).length();
+        let length = self.timing(self.clip()).length();
         self.since + ((time - self.since) / length - 1e-6).ceil().max(0.0) * length
     }
 
@@ -777,6 +978,8 @@ impl Brain {
             if self.rng.chance(sits) || !self.stroll(now) {
                 self.sit(now);
             }
+        } else if now >= self.habit_due() {
+            self.indulge(now);
         } else if now >= self.small_at {
             let clip = if self.rng.chance(0.75) { Clip::Blink } else { Clip::Look };
             self.play(clip, now);
@@ -845,6 +1048,9 @@ impl Brain {
     /// Begins at once what doesn't wait until she is bored: a nap when the user is gone, the next
     /// note, music, or a wish for attention, in this order. True if there was something.
     fn react(&mut self, now: f64) -> bool {
+        if !self.stays(now) {
+            self.let_go(now);
+        }
         // A press may still become a drag: then she goes from sulking to that.
         if self.state == State::Clip(Clip::Sulk) && !self.sulks && self.press.is_none() {
             self.idle(now);
@@ -853,6 +1059,28 @@ impl Brain {
         if gone && self.settings.may_nap && (self.is_free() || self.telling) {
             self.play(Clip::Sleep, now);
             return true;
+        }
+        if self.thinks && self.menu && self.press.is_none() {
+            let clip = match self.state {
+                State::Clip(Clip::Idle) => Some(Clip::Think),
+                State::Clip(Clip::Sit) => Some(Clip::Sitthink),
+                _ => None,
+            };
+            if let Some(clip) = clip.filter(|clip| self.owns(*clip)) {
+                self.play(clip, now);
+                return true;
+            }
+        }
+        // For anything else she gets up first.
+        let sits = self.state == State::Clip(Clip::Sit) && self.owns(Clip::Sitdown);
+        if sits {
+            self.drop_old(now);
+            let news = self.press.is_none() && self.tell_at().is_some_and(|at| now >= at);
+            let up = news || now >= self.headphones_due() || now >= self.attention_due();
+            if up {
+                self.rise(now);
+            }
+            return up;
         }
         if self.is_free() && self.tell(false, now) {
             return true;
@@ -867,6 +1095,57 @@ impl Brain {
             self.ask(now);
         }
         asks
+    }
+
+    /// Does what makes her go on with a clip that lasts still hold?
+    fn stays(&self, now: f64) -> bool {
+        match self.state {
+            State::Clip(Clip::Pat | Clip::Sitpat) => now < self.rubbed + PAT_REST && !self.locked,
+            State::Clip(Clip::Think | Clip::Sitthink) => self.thinks && self.menu && !self.locked,
+            _ => true,
+        }
+    }
+
+    /// Lets a clip that lasts come to its end, after the round it is in.
+    fn let_go(&mut self, now: f64) {
+        let timing = self.timing(self.clip());
+        if let Some((first, end)) = timing.hold
+            && self.leave == f64::INFINITY
+        {
+            let begin = self.since + f64::from(first) / timing.fps;
+            let round = f64::from(end - first) / timing.fps;
+            self.leave = begin + ((now - begin) / round - 1e-6).ceil().max(0.0) * round;
+            self.until = self.leave + f64::from(timing.frames - end) / timing.fps;
+        }
+    }
+
+    /// The pointer strokes her head, without a button.
+    fn stroked(&mut self, now: f64) {
+        let State::Clip(clip) = self.state else { return };
+        if self.locked || self.telling {
+            return;
+        }
+        let pat = match clip {
+            Clip::Pat | Clip::Sitpat => {
+                (self.rubbed, self.seated) = (now, self.seated.max(now + 5.0));
+                if self.petted.is_none_or(|petted| now - petted > MORE_HEARTS) {
+                    self.petted = Some(now);
+                }
+                self.noticed(now);
+                return;
+            }
+            // That is what she was waiting for.
+            Clip::Sulk => Clip::Happy,
+            Clip::Sit | Clip::Sitblink | Clip::Sitlook | Clip::Sitsway => Clip::Sitpat,
+            Clip::Idle | Clip::Walk | Clip::Blink | Clip::Look => Clip::Pat,
+            Clip::Stretch | Clip::Yawn | Clip::Preen => Clip::Pat,
+            _ => return,
+        };
+        if self.owns(pat) {
+            (self.rubbed, self.petted) = (now, Some(now));
+            self.noticed(now);
+            self.play(pat, now);
+        }
     }
 
     /// When the next note may be told. None if there is none, or something other than time is in
@@ -908,6 +1187,7 @@ impl Brain {
         self.bubble = None;
         self.closed = now;
         self.plan_big(now);
+        self.habit_at = self.habit_at.max(now + NOTE_HERE);
     }
 
     /// Closes the bubble but keeps its note: it will be shown again, for its full time.
@@ -926,8 +1206,8 @@ impl Brain {
         self.pokes.retain(|poke| now - poke < POKE_WINDOW);
         self.pokes.push(now);
         let State::Clip(clip) = self.state else { return };
-        // Let these run: waking up, getting up from a fall, and sulking.
-        if matches!(clip, Clip::Wake | Clip::Land | Clip::Annoyed) {
+        // Let these run: waking up, getting up from a fall, coming round, and being cross.
+        if matches!(clip, Clip::Wake | Clip::Land | Clip::Annoyed | Clip::Dizzy) {
             return;
         }
         if self.pokes.len() >= POKES {
@@ -940,12 +1220,14 @@ impl Brain {
             }
         } else if clip != Clip::Happy {
             self.face(x);
-            self.play(Clip::Look, now);
+            let sits = clip.is_seated() && clip != Clip::Sitdown && self.owns(Clip::Sitlook);
+            self.play(if sits { Clip::Sitlook } else { Clip::Look }, now);
         }
     }
 
     fn grab(&mut self, x: f64, y: f64, now: f64) {
         self.play(Clip::Held, now);
+        self.shake = Default::default();
         (self.x, self.y) = self.hanging().clamp(x, y);
     }
 
@@ -953,6 +1235,7 @@ impl Brain {
         self.settle();
         self.flight = Flight::new((self.x, self.y), speed);
         let thrown = speed.0.hypot(speed.1) > THROW_SPEED;
+        self.dizzy |= speed.0.hypot(speed.1) > DIZZY_SPEED;
         if thrown && speed.0.abs() > 1.0 {
             self.face(self.x + speed.0);
         }
@@ -961,14 +1244,31 @@ impl Brain {
     }
 }
 
+/// How often the pointer turned round lately, in the direction in which it did so most.
+fn turns(strokes: &mut [Strokes; 2], at: (f64, f64), least: f64, now: f64, window: f64) -> usize {
+    strokes[0].push(now, at.0, least);
+    strokes[1].push(now, at.1, least);
+    strokes[0].turns(now, window).max(strokes[1].turns(now, window))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const AREA: (f64, f64) = (1920.0, 1160.0);
 
+    /// Two pictures that lead in, a round of four, and two that lead out.
+    fn holds(clip: Clip) -> Option<(u32, u32)> {
+        matches!(clip, Clip::Pat | Clip::Sitpat | Clip::Think | Clip::Sitthink).then_some((2, 6))
+    }
+
     fn body() -> Body {
-        let timing = Clip::ALL.map(|clip| Timing { frames: 8, fps: 8.0, loops: clip.loops() });
+        let timing = Clip::ALL.map(|clip| Timing {
+            frames: 8,
+            fps: 8.0,
+            loops: clip.loops(),
+            hold: holds(clip),
+        });
         Body {
             timing,
             half_width: 60.0,
@@ -976,7 +1276,7 @@ mod tests {
             held_up: 15.0,
             held_down: 150.0,
             walk_speed: 75.0,
-            listens: true,
+            own: [true; Clip::COUNT],
         }
     }
 
@@ -1131,6 +1431,23 @@ mod tests {
             self.send(Event::Down { button, x, y }, on_head);
             self.run(0.05);
             self.send(Event::Up { button, x, y }, false);
+        }
+
+        /// The pointer goes to and fro on her head so many times, a fifth of a second each.
+        fn stroke(&mut self, times: usize) {
+            for i in 0..times {
+                let x = self.brain.x + if i % 2 == 0 { -15.0 } else { 15.0 };
+                self.send(Event::Move { x, y: self.brain.y - 130.0 }, true);
+                self.run(0.2);
+            }
+        }
+
+        /// Sits, and has only just begun to.
+        fn seat(&mut self) {
+            self.act(|brain, now| brain.sit(now));
+            assert!(self.is(Clip::Sitdown));
+            self.run(1.0);
+            assert!(self.is(Clip::Sit));
         }
 
         fn is(&self, clip: Clip) -> bool {
@@ -1482,13 +1799,21 @@ mod tests {
                 let mut run = Run::new(settings(), 9);
                 run.brain.x = x;
                 if sitting {
-                    run.brain.sit(0.0);
+                    run.brain.sit_on(0.0);
+                    run.look();
                 }
                 run.say(note("hello", None));
+                if sitting {
+                    // She gets up first.
+                    assert!(run.is(Clip::Sitdown) && run.brain.backwards && run.text().is_none());
+                    run.run(1.0);
+                }
+                let begin = run.now;
                 assert_eq!(run.is(Clip::Walk), x != expected);
                 assert_eq!(run.text().is_none(), x != expected);
                 while run.text().is_none() {
-                    assert!(run.is(Clip::Walk) && run.now < 2.5 + 2.0 * TICK, "{x}: {}", run.now);
+                    let time = run.now - begin;
+                    assert!(run.is(Clip::Walk) && time < 2.5 + 2.0 * TICK, "{x}: {time}");
                     run.run(TICK);
                 }
                 assert!(run.is(Clip::Wave));
@@ -1774,8 +2099,8 @@ mod tests {
             run.act(|brain, now| brain.resize(AREA, body, now));
             if sitting {
                 run.act(|brain, now| {
-                    brain.sit(now);
-                    brain.until = 1e6;
+                    brain.sit_on(now);
+                    brain.seated = 1e6;
                 });
             }
             run.act(|brain, now| brain.quiet(Some(30.0), now));
@@ -1783,8 +2108,8 @@ mod tests {
             run.say(note("hello", Some(0.0)));
             run.run(60.0);
             let (_, from) = run.open.as_ref().expect("the bubble is open");
-            // A blink may have to end first.
-            assert!((30.0..30.2).contains(from), "{from}");
+            // A blink may have to end first, and she may have to get up.
+            assert!((30.0..30.4).contains(from), "{from}");
         }
         let mut run = Run::still();
         run.act(|brain, now| brain.quiet(Some(0.0), now));
@@ -1814,7 +2139,7 @@ mod tests {
             let mut run = Run::new(settings(), 6);
             run.act(|brain, now| match start {
                 Clip::Walk => assert!(brain.stroll(now)),
-                Clip::Sit => brain.sit(now),
+                Clip::Sit => brain.sit_on(now),
                 _ => {}
             });
             assert!(run.is(start));
@@ -1854,6 +2179,9 @@ mod tests {
         run.send(Event::Back, false);
         run.run(5.0);
         assert!(!run.is(Clip::Sleep));
+        while !run.is(Clip::Idle) {
+            run.run(0.1);
+        }
         // Hearing once more that nothing is locked is no sign of the user.
         run.send(Event::Away, false);
         run.act(|brain, now| brain.locked(false, now));
@@ -1926,7 +2254,7 @@ mod tests {
             run.act(|brain, now| brain.sit(now));
             run.act(|brain, now| brain.hold(true, now));
             run.run(300.0);
-            assert!(run.is(Clip::Sit));
+            assert!(run.brain.clip().is_seated());
             run.act(|brain, now| brain.hold(false, now));
             run.seen.clear();
             run.run(6.0);
@@ -2211,12 +2539,15 @@ mod tests {
         for night in [false, true] {
             let mut run = Run::new(settings(), 6);
             run.brain.night(night, 0.0);
-            run.brain.sit(0.0);
+            run.brain.sit_on(0.0);
+            run.brain.seated = 1e6;
             run.look();
             run.music(true);
             run.run(MUSIC_STARTS - 0.01);
             assert!(run.is(Clip::Sit));
             run.run(0.02);
+            assert!(run.is(Clip::Sitdown) && run.brain.backwards);
+            run.run(1.0);
             assert!(run.is(Clip::Headphones));
             run.run(5.0);
             assert!(run.is(Clip::Listen));
@@ -2224,19 +2555,20 @@ mod tests {
 
         // Not under an open menu, but as soon as it closes.
         let mut run = Run::new(settings(), 6);
-        run.brain.sit(0.0);
+        run.brain.sit_on(0.0);
         run.look();
         run.act(|brain, now| brain.hold(true, now));
         run.music(true);
         run.run(100.0);
-        assert!(run.is(Clip::Sit));
+        assert!(run.brain.clip().is_seated());
         run.act(|brain, now| brain.hold(false, now));
-        run.run(0.1);
-        assert!(run.is(Clip::Headphones));
+        // A small move may have to end first.
+        run.run(3.1);
+        assert!(run.saw(Clip::Headphones));
 
         // A pressed button comes first.
         let mut run = Run::new(settings(), 6);
-        run.brain.sit(0.0);
+        run.brain.sit_on(0.0);
         run.look();
         let (x, y) = (run.brain.x, run.brain.y - 50.0);
         run.send(Event::Down { button: Button::Left, x, y }, true);
@@ -2267,7 +2599,9 @@ mod tests {
     fn without_pictures_of_listening_music_is_nothing_to_her() {
         let life = |music: bool| {
             let mut run = Run::new(settings(), 12);
-            run.act(|brain, now| brain.resize(AREA, Body { listens: false, ..body() }, now));
+            run.act(|brain, now| {
+                brain.resize(AREA, Body { own: [false; Clip::COUNT], ..body() }, now)
+            });
             for i in 0..20 {
                 if music {
                     run.music(i % 3 != 0);
@@ -2459,6 +2793,167 @@ mod tests {
     }
 
     #[test]
+    fn sits_down_lives_and_gets_up() {
+        let mut seen = Vec::new();
+        for seed in 0..20 {
+            let mut run = Run::new(settings(), seed);
+            run.seat();
+            run.brain.seated = run.now + 60.0;
+            run.seen.clear();
+            while run.now < 61.0 {
+                run.run(0.5);
+                assert!(run.brain.clip().is_seated() || run.now > 60.0, "{:?}", run.brain.state());
+            }
+            seen.extend(clips(&run));
+            // She gets up the way she sat down.
+            while !run.is(Clip::Sitdown) {
+                run.run(0.05);
+            }
+            assert!(run.brain.backwards && run.brain.pose(run.now).frame >= 6);
+            run.run(0.95);
+            assert!(run.brain.pose(run.now).frame <= 1);
+            run.run(0.1);
+            assert!(run.is(Clip::Idle) || run.is(Clip::Stretch), "{:?}", run.brain.state());
+        }
+        for clip in ["sitblink", "sitlook", "sitsway"] {
+            assert!(seen.contains(&clip), "{clip}");
+        }
+    }
+
+    #[test]
+    fn habits_differ_by_day_and_night_and_never_repeat() {
+        let habits = |night| {
+            let mut run = Run::new(settings(), 5);
+            run.brain.night(night, 0.0);
+            run.run(20.0 * 3600.0);
+            let mut done = clips(&run);
+            done.retain(|clip| ["yawn", "preen", "stretch"].contains(clip));
+            assert!(done.windows(2).all(|pair| pair[0] != pair[1]));
+            let share =
+                |name| done.iter().filter(|clip| **clip == name).count() as f64 / done.len() as f64;
+            assert!(
+                done.len() > 50 && share("preen") > 0.05 && share("stretch") > 0.05,
+                "{done:?}"
+            );
+            share("yawn")
+        };
+        let (day, night) = (habits(false), habits(true));
+        assert!(day > 0.05 && day < 0.35 && night > 0.4, "{day} {night}");
+    }
+
+    #[test]
+    fn leans_into_a_hand_that_strokes_her() {
+        let mut run = Run::still();
+        // Once across her head is no stroking.
+        run.stroke(2);
+        assert!(!run.saw(Clip::Pat));
+        run.run(3.0);
+        run.stroke(5);
+        assert!(run.is(Clip::Pat) && run.brain.petted().is_some());
+        // For as long as it takes, in the frames that repeat.
+        for _ in 0..25 {
+            run.stroke(2);
+            assert!(run.is(Clip::Pat));
+        }
+        assert!((2..6).contains(&run.brain.pose(run.now).frame));
+        run.run(PAT_REST + 0.5 + 0.25 + 0.05);
+        assert!(run.is(Clip::Idle), "{:?}", run.brain.state());
+
+        // Seated she stays seated, and what is new waits until it is over.
+        let mut run = Run::new(settings(), 3);
+        run.seat();
+        run.stroke(5);
+        assert!(run.is(Clip::Sitpat));
+        run.say(note("hello", None));
+        run.stroke(5);
+        assert!(run.is(Clip::Sitpat) && run.text().is_none());
+        run.run(6.0);
+        assert_eq!(run.text(), Some("hello"));
+
+        // It ends sulking, like any petting.
+        let mut run = sulking(2);
+        run.stroke(5);
+        assert!(run.saw(Clip::Happy) && !run.is(Clip::Sulk));
+
+        // A locked screen ends it.
+        let mut run = Run::still();
+        run.stroke(5);
+        run.act(|brain, now| brain.locked(true, now));
+        run.run(1.0);
+        assert!(run.is(Clip::Sleep));
+    }
+
+    #[test]
+    fn thinks_while_an_answer_is_on_its_way() {
+        let mut run = Run::still();
+        run.act(|brain, now| brain.think(true, now));
+        run.run(5.0);
+        assert!(!run.saw(Clip::Think), "only with the box open");
+        run.act(|brain, now| brain.hold(true, now));
+        run.run(30.0);
+        assert!(run.is(Clip::Think));
+        run.act(|brain, now| brain.think(false, now));
+        run.run(0.8);
+        assert!(run.is(Clip::Idle));
+
+        let mut run = Run::new(settings(), 1);
+        run.seat();
+        run.act(|brain, now| brain.hold(true, now));
+        run.act(|brain, now| brain.think(true, now));
+        assert!(run.is(Clip::Sitthink));
+        run.run(30.0);
+        assert!(run.is(Clip::Sitthink));
+        run.act(|brain, now| brain.hold(false, now));
+        run.run(0.8);
+        assert!(run.is(Clip::Sit), "{:?}", run.brain.state());
+    }
+
+    #[test]
+    fn is_dizzy_after_a_shake_or_a_hard_throw() {
+        let carry = |wide: f64, times: usize, speed: f64| {
+            let mut run = Run::still();
+            let (x, y) = (run.brain.x, run.brain.y - 100.0);
+            run.send(Event::Down { button: Button::Left, x, y }, false);
+            run.send(Event::Move { x, y: 500.0 }, false);
+            for i in 0..times {
+                let x = x + if i % 2 == 0 { wide } else { -wide };
+                run.send(Event::Move { x, y: 500.0 }, false);
+                run.run(0.15);
+            }
+            run.run(0.5);
+            for step in 0..4 {
+                let x = x + f64::from(step) * 0.016 * speed;
+                run.send(Event::Move { x, y: 500.0 }, false);
+                run.run(0.016);
+            }
+            run.send(Event::Up { button: Button::Left, x, y: 500.0 }, false);
+            run.run(4.0);
+            assert!(run.saw(Clip::Land));
+            run.saw(Clip::Dizzy)
+        };
+        assert!(!carry(5.0, 20, 0.0), "a trembling hand is no shaking");
+        assert!(!carry(100.0, 3, 800.0), "nor is carrying her about");
+        assert!(carry(100.0, 10, 0.0) && carry(0.0, 0, 4000.0));
+    }
+
+    #[test]
+    fn does_without_the_new_pictures() {
+        let mut own = [true; Clip::COUNT];
+        own[Clip::Sitdown as usize..].fill(false);
+        let mut run = Run::new(settings(), 4);
+        run.act(|brain, now| brain.resize(AREA, Body { own, ..body() }, now));
+        run.run(3600.0);
+        run.stroke(10);
+        run.act(|brain, now| brain.hold(true, now));
+        run.act(|brain, now| brain.think(true, now));
+        run.run(20.0);
+        assert!(run.saw(Clip::Sit));
+        for clip in &Clip::ALL[Clip::Sitdown as usize..] {
+            assert!(!run.saw(*clip), "{clip:?}");
+        }
+    }
+
+    #[test]
     fn everything_at_once() {
         for seed in 0..600 {
             let mut rng = Rng::new(seed ^ 0x5eed);
@@ -2484,7 +2979,7 @@ mod tests {
                     let waiting = run.brain.waiting.iter().map(|waiting| &waiting.note);
                     waiting.chain(run.brain.bubble()).find(|note| has(note)).cloned()
                 };
-                match (rng.between(0.0, 15.0)) as u32 {
+                match (rng.between(0.0, 17.0)) as u32 {
                     0..3 if run.brain.more() < MAX_NOTES - 2 => {
                         let seconds = [None, Some(0.0), Some(1.0), Some(9.0)];
                         let mut new = note(&said.len().to_string(), None);
@@ -2518,6 +3013,8 @@ mod tests {
                         run.act(|brain, now| brain.resize(area, body(), now));
                     }
                     14 => run.music(!on),
+                    15 => run.act(|brain, now| brain.think(on, now)),
+                    16 => run.stroke(5),
                     12 if on => run.click(Button::Left, rng.chance(0.5)),
                     12 => run.send(Event::Up { button: Button::Left, x, y }, false),
                     _ => {

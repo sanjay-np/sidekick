@@ -343,25 +343,272 @@
         134
       ]
     },
-    "sulk": {
-      "sheet": "sulk.png",
+    "sitdown": {
+      "sheet": "sitdown.png",
       "cell": [
-        304,
+        296,
+        392
+      ],
+      "columns": 5,
+      "frames": 13,
+      "fps": 12,
+      "loop": false,
+      "anchor": [
+        200,
+        368
+      ],
+      "head": [
+        123,
+        48,
+        119,
+        135
+      ]
+    },
+    "sitblink": {
+      "sheet": "sitblink.png",
+      "cell": [
+        296,
+        328
+      ],
+      "columns": 7,
+      "frames": 36,
+      "fps": 12,
+      "loop": false,
+      "anchor": [
+        200,
+        312
+      ],
+      "head": [
+        130,
+        56,
+        119,
+        133
+      ]
+    },
+    "sitlook": {
+      "sheet": "sitlook.png",
+      "cell": [
+        336,
+        328
+      ],
+      "columns": 6,
+      "frames": 36,
+      "fps": 12,
+      "loop": false,
+      "anchor": [
+        208,
+        312
+      ],
+      "head": [
+        138,
+        56,
+        119,
+        133
+      ]
+    },
+    "sitsway": {
+      "sheet": "sitsway.png",
+      "cell": [
+        320,
         328
       ],
       "columns": 9,
       "frames": 72,
-      "fps": 10,
-      "loop": true,
+      "fps": 12,
+      "loop": false,
       "anchor": [
-        232,
+        208,
         312
       ],
       "head": [
-        142,
-        53,
+        138,
+        56,
+        119,
+        133
+      ]
+    },
+    "sitpat": {
+      "sheet": "sitpat.png",
+      "cell": [
+        320,
+        336
+      ],
+      "columns": 6,
+      "frames": 28,
+      "fps": 12,
+      "loop": false,
+      "anchor": [
+        200,
+        320
+      ],
+      "head": [
+        130,
+        64,
+        119,
+        133
+      ],
+      "hold": [
+        6,
+        21
+      ]
+    },
+    "sitthink": {
+      "sheet": "sitthink.png",
+      "cell": [
+        304,
+        328
+      ],
+      "columns": 7,
+      "frames": 36,
+      "fps": 12,
+      "loop": false,
+      "anchor": [
+        216,
+        312
+      ],
+      "head": [
         146,
-        141
+        56,
+        119,
+        133
+      ],
+      "hold": [
+        6,
+        30
+      ]
+    },
+    "stretch": {
+      "sheet": "stretch.png",
+      "cell": [
+        320,
+        392
+      ],
+      "columns": 7,
+      "frames": 35,
+      "fps": 12,
+      "loop": false,
+      "anchor": [
+        208,
+        376
+      ],
+      "head": [
+        131,
+        56,
+        119,
+        135
+      ]
+    },
+    "yawn": {
+      "sheet": "yawn.png",
+      "cell": [
+        296,
+        392
+      ],
+      "columns": 7,
+      "frames": 35,
+      "fps": 12,
+      "loop": false,
+      "anchor": [
+        200,
+        376
+      ],
+      "head": [
+        123,
+        56,
+        119,
+        135
+      ]
+    },
+    "preen": {
+      "sheet": "preen.png",
+      "cell": [
+        312,
+        392
+      ],
+      "columns": 7,
+      "frames": 35,
+      "fps": 12,
+      "loop": false,
+      "anchor": [
+        208,
+        376
+      ],
+      "head": [
+        131,
+        56,
+        119,
+        135
+      ]
+    },
+    "pat": {
+      "sheet": "pat.png",
+      "cell": [
+        312,
+        392
+      ],
+      "columns": 6,
+      "frames": 28,
+      "fps": 12,
+      "loop": false,
+      "anchor": [
+        192,
+        376
+      ],
+      "head": [
+        115,
+        56,
+        119,
+        135
+      ],
+      "hold": [
+        6,
+        21
+      ]
+    },
+    "think": {
+      "sheet": "think.png",
+      "cell": [
+        288,
+        384
+      ],
+      "columns": 7,
+      "frames": 36,
+      "fps": 12,
+      "loop": false,
+      "anchor": [
+        200,
+        368
+      ],
+      "head": [
+        123,
+        48,
+        119,
+        135
+      ],
+      "hold": [
+        6,
+        30
+      ]
+    },
+    "dizzy": {
+      "sheet": "dizzy.png",
+      "cell": [
+        384,
+        408
+      ],
+      "columns": 7,
+      "frames": 42,
+      "fps": 12,
+      "loop": false,
+      "anchor": [
+        232,
+        392
+      ],
+      "head": [
+        155,
+        72,
+        119,
+        135
       ]
     }
   }

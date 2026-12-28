@@ -661,6 +661,8 @@ def main():
         entry = dict(sheet=f"{name}.png", cell=list(cell), columns=columns, frames=count, fps=clip.fps,
                      loop=clip.loop, anchor=[left, up],
                      head=[int(round(v)) for v in (x0, y0, x1 - x0, y1 - y0)])
+        if clip.hold and not args.pick:
+            entry["hold"] = list(clip.hold)
         if clip.stride and not args.pick:
             entry["stride"] = round(stride(view, soles), 1)
         (args.out / f"{name}.json").write_text(json.dumps(entry) + "\n")

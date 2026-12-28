@@ -527,6 +527,7 @@ impl Life {
                 desktop.type_here(on)?;
                 self.talk.focused = on;
             }
+            self.brain.think(self.talk.open && self.talk.turn == Turn::Thinking, now);
             self.brain.advance(now);
             let mut next = self.brain.next_change(now);
             // Pointers may report a thousand times a second: that is no reason to draw as often.
@@ -656,7 +657,12 @@ impl Life {
                     Some(Hit::Chat(spot)) if self.talk.open => Some(spot),
                     _ => None,
                 };
-                self.brain.handle(event, false, now);
+                let pose = self.brain.pose(now);
+                let on_head = self.overlay.hit(x, y).is_none()
+                    && self
+                        .shot(now)
+                        .is_some_and(|shot| shot.head.contains(x - pose.x, y - pose.y));
+                self.brain.handle(event, on_head, now);
             }
             Event::Leave => {
                 self.pointed = None;

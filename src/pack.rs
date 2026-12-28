@@ -42,10 +42,22 @@ pub enum Clip {
     Listen,
     Dance,
     Sulk,
+    Sitdown,
+    Sitblink,
+    Sitlook,
+    Sitsway,
+    Sitpat,
+    Sitthink,
+    Stretch,
+    Yawn,
+    Preen,
+    Pat,
+    Think,
+    Dizzy,
 }
 
 impl Clip {
-    pub const COUNT: usize = 17;
+    pub const COUNT: usize = 29;
     pub const ALL: [Clip; Clip::COUNT] = [
         Clip::Idle,
         Clip::Walk,
@@ -64,6 +76,18 @@ impl Clip {
         Clip::Listen,
         Clip::Dance,
         Clip::Sulk,
+        Clip::Sitdown,
+        Clip::Sitblink,
+        Clip::Sitlook,
+        Clip::Sitsway,
+        Clip::Sitpat,
+        Clip::Sitthink,
+        Clip::Stretch,
+        Clip::Yawn,
+        Clip::Preen,
+        Clip::Pat,
+        Clip::Think,
+        Clip::Dizzy,
     ];
 
     pub fn name(self) -> &'static str {
@@ -85,12 +109,35 @@ impl Clip {
             Clip::Listen => "listen",
             Clip::Dance => "dance",
             Clip::Sulk => "sulk",
+            Clip::Sitdown => "sitdown",
+            Clip::Sitblink => "sitblink",
+            Clip::Sitlook => "sitlook",
+            Clip::Sitsway => "sitsway",
+            Clip::Sitpat => "sitpat",
+            Clip::Sitthink => "sitthink",
+            Clip::Stretch => "stretch",
+            Clip::Yawn => "yawn",
+            Clip::Preen => "preen",
+            Clip::Pat => "pat",
+            Clip::Think => "think",
+            Clip::Dizzy => "dizzy",
         }
     }
 
     pub fn loops(self) -> bool {
         use Clip::*;
         matches!(self, Idle | Walk | Sit | Sleep | Held | Fall | Listen | Dance | Sulk)
+    }
+
+    /// Whether she sits in it, at least at one end.
+    pub fn is_seated(self) -> bool {
+        use Clip::*;
+        matches!(self, Sit | Sitdown | Sitblink | Sitlook | Sitsway | Sitpat | Sitthink)
+    }
+
+    /// Whether some of its frames may repeat for as long as it lasts.
+    fn holds(self) -> bool {
+        matches!(self, Clip::Pat | Clip::Sitpat | Clip::Think | Clip::Sitthink)
     }
 
     /// The clip shown when a folder lacks this one; `None` if every folder needs it.
@@ -101,6 +148,11 @@ impl Clip {
             Clip::Wave => Some(Clip::Happy),
             Clip::Dance => Some(Clip::Listen),
             Clip::Sulk => Some(Clip::Sit),
+            // She only does these if she has her own pictures of it.
+            Clip::Stretch | Clip::Yawn | Clip::Preen => Some(Clip::Idle),
+            Clip::Pat | Clip::Think | Clip::Dizzy => Some(Clip::Idle),
+            Clip::Sitdown | Clip::Sitblink | Clip::Sitlook => Some(Clip::Sit),
+            Clip::Sitsway | Clip::Sitpat | Clip::Sitthink => Some(Clip::Sit),
             _ => None,
         }
     }
@@ -144,6 +196,7 @@ struct ClipInfo {
     anchor: [f64; 2],
     head: [f64; 4],
     stride: Option<f64>,
+    hold: Option<(u32, u32)>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -178,6 +231,8 @@ pub struct Timing {
     pub frames: u32,
     pub fps: f64,
     pub loops: bool,
+    /// The first of the frames that repeat for as long as it lasts, and the one after them.
+    pub hold: Option<(u32, u32)>,
 }
 
 impl Timing {
@@ -200,8 +255,8 @@ pub struct Body {
     pub held_down: f64,
     /// Logical pixels a second at which her feet don't slide.
     pub walk_speed: f64,
-    /// She has pictures of herself listening to music. Without them she doesn't pretend to.
-    pub listens: bool,
+    /// Of which clips she has pictures of her own. Without them she doesn't pretend to do it.
+    pub own: [bool; Clip::COUNT],
 }
 
 /// A checked folder. Pixels are read by [`Pack::check`] and [`Pack::load`].
@@ -271,7 +326,11 @@ impl Pack {
 
     /// Whether music means anything to her.
     pub fn listens(&self) -> bool {
-        self.manifest.clips.contains_key(Clip::Listen.name())
+        self.has(Clip::Listen)
+    }
+
+    fn has(&self, clip: Clip) -> bool {
+        self.manifest.clips.contains_key(clip.name())
     }
 
     /// Reads every sheet and checks every frame.
@@ -319,7 +378,7 @@ impl Pack {
         let logical = height / self.manifest.height;
         let walk = &self.manifest.clips["walk"];
         let stride = walk.stride.unwrap_or(self.manifest.height * 0.35) * logical;
-        let body = Body { listens: self.listens(), ..measure(&clips, stride) };
+        let body = Body { own: Clip::ALL.map(|clip| self.has(clip)), ..measure(&clips, stride) };
         Ok(Art { clips, faces: self.manifest.faces, scale, body, current: None })
     }
 
@@ -361,7 +420,12 @@ impl Pack {
         let [x, y, w, h] = info.head;
         let head = Rect { x: x - info.anchor[0], y: y - info.anchor[1], w, h };
         Ok(ClipArt {
-            timing: Timing { frames: info.frames, fps: info.fps, loops: info.loops },
+            timing: Timing {
+                frames: info.frames,
+                fps: info.fps,
+                loops: info.loops,
+                hold: info.hold,
+            },
             place: place(crop).scaled(1.0 / scale),
             head: head.scaled(zoom / scale),
             size: (crop.right - crop.left, crop.bottom - crop.top),
@@ -438,6 +502,15 @@ fn check_info(dir: &Path, clip: Clip, info: &ClipInfo) -> Result<()> {
     );
     ensure!((0.1..=60.0).contains(&info.fps), "fps {} is outside 0.1 to 60", info.fps);
     ensure!(info.loops == clip.loops(), "\"loop\" must be {}", clip.loops());
+
+    if let Some((first, end)) = info.hold {
+        ensure!(clip.holds(), "only a clip that can last has \"hold\"");
+        ensure!(
+            first < end && end < info.frames,
+            "\"hold\" [{first}, {end}] doesn't fit {} frames",
+            info.frames
+        );
+    }
 
     let (w, h) = (f64::from(w), f64::from(h));
     let [ax, ay] = info.anchor;
@@ -650,7 +723,7 @@ fn measure(clips: &[Rc<ClipArt>; Clip::COUNT], stride: f64) -> Body {
         held_up: (-held.y).max(0.0),
         held_down: (held.y + held.h).max(0.0),
         walk_speed: stride / timing[Clip::Walk as usize].length(),
-        listens: false,
+        own: [false; Clip::COUNT],
     }
 }
 
@@ -784,7 +857,10 @@ mod tests {
         assert!(pack.check().unwrap() > 100);
         let body = pack.load(160.0, 1.0).unwrap().body;
         assert!((150.0..175.0).contains(&body.height), "{body:?}");
-        assert!((body.walk_speed - 78.0).abs() < 0.1 && body.listens, "{body:?}");
+        assert!(
+            (body.walk_speed - 78.0).abs() < 0.1 && body.own[Clip::Listen as usize],
+            "{body:?}"
+        );
     }
 
     #[test]
@@ -818,7 +894,7 @@ mod tests {
         assert!(same(Clip::Blink, Clip::Idle) && same(Clip::Wave, Clip::Happy));
         assert!(!same(Clip::Walk, Clip::Idle));
         assert!(same(Clip::Headphones, Clip::Idle) && same(Clip::Dance, Clip::Idle));
-        assert!(!art.body.listens);
+        assert!(!art.body.own[Clip::Listen as usize]);
 
         let mut manifest = manifest();
         manifest["clips"]["listen"] = manifest["clips"]["idle"].clone();
@@ -826,7 +902,7 @@ mod tests {
         let art = Pack::open(&folder.0).unwrap().load(40.0, 1.0).unwrap();
         let same = |a: Clip, b: Clip| Rc::ptr_eq(&art.clips[a as usize], &art.clips[b as usize]);
         assert!(same(Clip::Dance, Clip::Listen) && !same(Clip::Dance, Clip::Idle));
-        assert!(same(Clip::Headphones, Clip::Idle) && art.body.listens);
+        assert!(same(Clip::Headphones, Clip::Idle) && art.body.own[Clip::Listen as usize]);
     }
 
     #[test]
@@ -857,6 +933,16 @@ mod tests {
             let folder = folder(&format!("bad-{index}"), &manifest, &drawing());
             let text = problem(&folder.0);
             assert!(text.contains(expected), "{place}: {text}");
+        }
+
+        for (index, (clip, hold)) in
+            [("idle", [0, 1]), ("pat", [1, 1]), ("pat", [0, 9])].into_iter().enumerate()
+        {
+            let mut manifest = manifest();
+            manifest["clips"]["pat"] = manifest["clips"]["happy"].clone();
+            manifest["clips"][clip]["hold"] = json!(hold);
+            let folder = folder(&format!("hold-{index}"), &manifest, &drawing());
+            assert!(problem(&folder.0).contains("\"hold\""), "{clip} {hold:?}");
         }
 
         let mut manifest = manifest();

@@ -12,15 +12,20 @@ made, sold or endorsed by Unity Technologies Japan.
 | Do this | She does this |
 |---|---|
 | Click her head | hops happily |
+| Stroke her head with the pointer, without clicking | leans into it for as long as you go on |
 | Click her several times quickly | gets annoyed |
 | Drag her, let go or throw her | dangles, falls, lands |
+| Shake her or throw her hard | is dizzy for a moment |
 | Right-click her | opens her menu: talk, hide, do not disturb, size, quit |
 | Double-click her body | opens the chat, if it is switched on |
 | Leave for 10 minutes, or lock the screen | naps; wakes and waves when you return |
 | Play music or a video | puts headphones on, listens, dances now and then |
 | Ignore her for an hour | waves twice, then sulks until you pet her or play music |
 
-At night she strolls less, sits more and naps sooner. Clicks beside her go to whatever is behind.
+In between she stretches, yawns, sees to her hair, or sits down and hums. While she looks for an answer in
+the chat, she has a hand at her chin.
+
+At night she strolls less, sits more, yawns more and naps sooner. Clicks beside her go to whatever is behind.
 
 For the music she asks your media players (MPRIS) only whether they play, never what.
 

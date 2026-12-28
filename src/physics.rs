@@ -11,6 +11,8 @@ const BOUNCE: f64 = 0.45;
 const STEP: f64 = 1.0 / 240.0;
 /// Only this much of the pointer's past counts for a throw.
 const RECENT: f64 = 0.1;
+/// After a pause this long a stroke is not the same one any more.
+const STROKE_PAUSE: f64 = 0.5;
 
 /// Where her position may be.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -108,6 +110,45 @@ impl Trail {
     }
 }
 
+/// Strokes to and fro along one direction: how often the pointer turned round lately.
+#[derive(Debug, Default)]
+pub struct Strokes {
+    /// How far it came, and which way it went: 0 at first.
+    end: Option<f64>,
+    way: f64,
+    /// When it last moved.
+    seen: f64,
+    turns: VecDeque<f64>,
+}
+
+impl Strokes {
+    /// The pointer is at `at` now. Moves shorter than `least` are no strokes.
+    pub fn push(&mut self, now: f64, at: f64, least: f64) {
+        // It may have been anywhere since then: that is no stroke.
+        if now - self.seen > STROKE_PAUSE {
+            *self = Strokes::default();
+        }
+        self.seen = now;
+        let gone = at - *self.end.get_or_insert(at);
+        if self.way != 0.0 && gone * self.way >= 0.0 {
+            self.end = Some(at);
+        } else if gone.abs() >= least {
+            if self.way != 0.0 {
+                self.turns.push_back(now);
+            }
+            (self.end, self.way) = (Some(at), gone.signum());
+        }
+    }
+
+    /// How often it turned round in the last `window` seconds.
+    pub fn turns(&mut self, now: f64, window: f64) -> usize {
+        while self.turns.front().is_some_and(|first| now - first > window) {
+            self.turns.pop_front();
+        }
+        self.turns.len()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -179,5 +220,21 @@ mod tests {
         assert_eq!(vy, 0.0);
         assert_eq!(trail.velocity(0.5), (0.0, 0.0), "a rest before letting go");
         assert_eq!(Trail::default().velocity(1.0), (0.0, 0.0));
+    }
+
+    #[test]
+    fn strokes_are_counted_where_they_turn() {
+        let mut strokes = Strokes::default();
+        for (i, at) in [0.0, 10.0, 20.0, 9.0, 11.0, 0.0, 12.0].into_iter().enumerate() {
+            strokes.push(i as f64 * 0.1, at, 8.0);
+        }
+        assert_eq!(strokes.turns(0.6, 1.0), 2, "at 20 and at 0, not at 9");
+        assert_eq!(strokes.turns(1.45, 1.0), 1);
+        assert_eq!(strokes.turns(9.0, 1.0), 0);
+        // Gone for a while, and then straight across.
+        for (now, at) in [(9.0, 12.0), (9.1, 0.0), (9.9, 30.0), (10.0, 0.0), (10.1, -30.0)] {
+            strokes.push(now, at, 8.0);
+        }
+        assert_eq!(strokes.turns(10.1, 1.5), 0);
     }
 }

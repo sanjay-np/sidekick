@@ -612,6 +612,68 @@ def idle_run():
     app.stop()
 
 
+def has(clip):
+    if clip not in json.loads((Path(PACK) / "pack.json").read_text())["clips"]:
+        raise Skip(f"no pictures of \"{clip}\"")
+
+
+def touch_run():
+    """Stroking her head, and shaking her."""
+    app = App("--still")
+
+    def x():
+        has("pat")
+        app.start_line()
+        hx, hy, w, h = app.rest()["head"]
+        hx, hy = hx + w / 2, hy + h / 2
+        mark = app.mark()
+        for i in range(24):
+            rig.move(hx + (14 if i % 2 else -14), hy)
+            time.sleep(0.09)
+        app.state("pat", 1, mark)
+        shot = rig.shot()
+        save("x-pat", shot)
+        assert app.last()["state"] == "pat", f"states {app.states(mark)}"
+        rig.move(5, 5)
+        app.state("idle", 4, mark)
+        got = [name for name in app.states(mark) if name not in ("blink", "look")]
+        assert got[-2:] == ["pat", "idle"], f"states {got}"
+        # Crossing her head once is nothing.
+        app.rest()
+        mark = app.mark()
+        for i in range(-10, 11):
+            rig.move(hx + i * 20, hy)
+            time.sleep(0.02)
+        time.sleep(0.5)
+        assert "pat" not in app.states(mark), "she took a passing pointer for a hand"
+        return f"{got}, and nothing when the pointer only passes"
+
+    def x2():
+        has("dizzy")
+        hx, hy, w, h = app.rest()["head"]
+        hx, hy = hx + w / 2, hy + h / 2
+        mark = app.mark()
+        rig.move(hx, hy)
+        rig.pointer.button("left", True)
+        for i in range(16):
+            for step in range(3):
+                side = 1 if i % 2 else -1
+                rig.move(hx + side * (step - 1) * 60, hy - 150)
+                time.sleep(0.03)
+        time.sleep(0.3)
+        rig.pointer.button("left", False)
+        app.state("dizzy", 6, mark)
+        time.sleep(1)
+        save("x2-dizzy", rig.shot())
+        rig.move(5, 5)
+        app.state("idle", 6, mark)
+        return f"{app.states(mark)}"
+
+    check("x", "leans into a hand on her head", x)
+    check("x2", "is dizzy when shaken", x2)
+    app.stop()
+
+
 class Player:
     """A pretended media player on this container's session bus."""
     def __init__(self):
@@ -1103,6 +1165,22 @@ def chat_run():
         app.rest()
         return "New chat, the cross, a double click on her, and hiding"
 
+    def v9():
+        has("think")
+        opened()
+        app.rest()
+        mark = app.mark()
+        tell("ask", "slow", "two")
+        app.state("think", 2, mark)
+        time.sleep(1.2)
+        save("v9-think", rig.shot())
+        app.wait(8, "the answer", mark, event="chat", open=True, turn="done")
+        app.state("idle", 4, mark)
+        mark = app.mark()
+        tell("chat")
+        closed(mark)
+        return "a hand at her chin until the answer came"
+
     def v8():
         """What the open box costs while nothing happens."""
         opened()
@@ -1123,6 +1201,7 @@ def chat_run():
         check("v5", "closing it", v5)
         check("v6", "an answer after it was closed", v6)
         check("v7", "its buttons, and a double click", v7)
+        check("v9", "thinks while an answer is on its way", v9)
         check("v8", "what it costs", v8)
     if app:
         app.stop()
@@ -1292,7 +1371,7 @@ if check("0", "the rig itself", rig.self_check):
             return "shown, and it reserves its space"
         check("h", "a panel", smoke_panel)
     else:
-        for run in (main_run, around_run, idle_run, music_run, dance_run, alone_run, nap_run, panel_run, chat_run, voice_run):
+        for run in (main_run, around_run, idle_run, touch_run, music_run, dance_run, alone_run, nap_run, panel_run, chat_run, voice_run):
             if os.environ.get("ONLY") in (None, "", run.__name__):
                 run()
 rig.proc.terminate()

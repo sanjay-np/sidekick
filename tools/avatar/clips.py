@@ -42,6 +42,7 @@ class Clip:
     joins: object = None   # the clip whose first picture follows this one's last
     grip: Callable = None  # world point used as anchor instead of the floor under her
     stride: bool = False
+    hold: tuple = None     # (first, end) frames that repeat for as long as it lasts; the poses at both are equal
 
 
 def pulse(t, start, rise, hold, fall):
@@ -360,6 +361,151 @@ def make(body):
             add(pose, f"J_{s}_HeadRibbon_01", 3 * wave(.35), 0, 0)
         return pose
 
+    # --- sitting down, and what she does while she sits: whole loops of `sit`, or from its first pose and back ---
+
+    seated = sit(0)
+
+    def sitdown(t):
+        return body.keys([(0, idle0), (.5, rise), (1.0, seated)], t)
+
+    def sitblink(t):
+        pose = sit(t)
+        shut = pulse(t, .9, .12, .04, .2) + pulse(t, 1.35, .1, .03, .18)
+        pose.face["EYE_blkShape"] = shut
+        pose.face["EYE_smlShape"] *= 1 - shut
+        return pose
+
+    def sitlook(t):
+        pose = sit(t)
+        def way(now):
+            return 17 * pulse(now, .3, .4, .7, .4) - 32 * pulse(now, 1.45, .45, .45, .5)
+        gaze, head = way(t + .12), way(t)
+        add(pose, NECK, 0, 0, head * .3)
+        add(pose, HEAD, -3 * abs(head) / 32, head * .1, head * .7)
+        for bone in ("bone_eye_L", "bone_eye_R"):
+            add(pose, bone, 0, 0, min(max((gaze - head) * .4 + head * .08, -6), 6))
+        pose.face["EYE_blkShape"] = pulse(t, 1.5, .12, .03, .15)
+        return pose
+
+    def sitsway(t):
+        """Rocks from side to side, humming with her eyes shut."""
+        pose = sit(t % 3)
+        share = pulse(t, 0, .7, 4.6, .7)
+        sway = share * math.sin(TURN * t / 1.5)
+        late = share * math.sin(TURN * (t / 1.5 - .1))
+        add(pose, SPINE, 0, 4 * sway, 0)
+        add(pose, SPINE1, 0, 4 * sway, 0)
+        add(pose, NECK, 0, 2 * late, 0)
+        add(pose, HEAD, -3 * share, 7 * late, 0)
+        hold_hands(pose, seat)
+        bliss = pulse(t, .5, .35, 4.2, .35)
+        pose.face = {k: SMILE.get(k, 0) * (1 - bliss) + HUM.get(k, 0) * bliss for k in SMILE | HUM}
+        return pose
+
+    HUM = {"EYE_smlShape": 1.0, "BLW_smlShape": 1.0, "MTH_smlShape": .9, "MTH_sml2Shape": .4, "blush": .5}
+
+    # --- small habits, standing ---
+
+    tall = key(root=(0, -4.5, 41.2), face=yawn, sleeves=(5, 4),
+               extra={SPINE1: (-4, 0, 0), CHEST: (-6, 0, 0), HEAD: (-9, -5, 0)},
+               bones={"Character1_LeftShoulder": (0, -24, 0), "Character1_RightShoulder": (0, 24, 0)},
+               feet={s: (p + Vector((0, 0, 2.2)), k, f @ euler(x=16)) for s, (p, k, f) in idle0.feet.items()},
+               hands={"L": (CHEST, (20, -3, 37), (1, -.2, 0), (0, 0, 0)), "R": (CHEST, (-27, 2, 33), (-1, 0, -.2), (0, 0, 0))})
+    ready = key(root=(0, -4.5, 38), face=drowsy, extra={HEAD: (8, 0, 0), CHEST: (5, 0, 0)}, hands=glad)
+    relief = key(root=(0, -4.5, 38.6), face=JOY, extra={HEAD: (6, 4, 0), CHEST: (3, 0, 0)})
+
+    def stretching(t):
+        pose = body.keys([(0, idle0), (.4, ready), (.95, tall), (1.75, tall), (2.2, relief), (2.45, relief), (2.83, idle0)], t)
+        strain = pulse(t, .9, .15, .5, .25)
+        add(pose, CHEST, 0, 1.4 * strain * math.sin(TURN * t * 5), 0)
+        add(pose, SPINE, 0, 5 * strain * math.sin(TURN * (t - .95) / 1.1), 0)
+        return pose
+
+    gape = {"EYE_blkShape": 1.0, "BLW_supShape": .8, "MTH_aShape": 1.5, "MTH_gaspShape": .5}
+    to_mouth = {"R": (CHEST, (-7, -15, 17), (-1, -.1, -.8), (0, 25, 0))}
+    inhale = key(face=gape, extra={CHEST: (-5, 0, 0), HEAD: (-9, -4, 0)}, hands=to_mouth)
+    exhale = key(root=(0, -4.5, 38.9), face=gape, extra={CHEST: (2, 0, 0), HEAD: (4, -5, 0)}, hands=to_mouth)
+    sleepy = key(root=(0, -4.5, 39), face=drowsy, extra={CHEST: (2, 0, 0), HEAD: (5, 3, 0)})
+
+    def yawning(t):
+        return body.keys([(0, idle0), (.2, idle0), (.7, inhale), (1.2, inhale), (1.6, exhale), (1.85, sleepy), (2.4, sleepy),
+                          (2.83, idle0)], t)
+
+    def comb(out, height, tilt):
+        return key(face=SMILE, extra={HEAD: (2, tilt, 8), CHEST: (0, -2, 0), "bone_eye_L": (0, 0, 5), "bone_eye_R": (0, 0, 5)},
+                   hands={"L": (CHEST, (out, -13, height), (1, .3, -.8), (0, 20, 0))})
+    high, low = comb(11.5, 26, 9), comb(11.5, 11, 5)
+    done = key(face=JOY, extra={HEAD: (-3, -6, 0)})
+
+    def preen(t):
+        pose = body.keys([(0, idle0), (.45, high), (.95, low), (1.25, high), (1.75, low), (2.1, done), (2.4, done), (2.83, idle0)], t)
+        for bone in ("J_L_HairSide_00", "J_L_HairSide_01"):  # it gives way to her hand
+            add(pose, bone, 0, -7 * (pulse(t, .4, .15, .35, .2) + pulse(t, 1.2, .15, .35, .2)), 0)
+        return pose
+
+    # --- patted: she leans into the hand, for as long as it strokes her ---
+
+    PURR = {"EYE_smlShape": 1.0, "BLW_smlShape": 1.0, "BLW_rlxShape": .4, "MTH_sml2Shape": .9, "MTH_iShape": .3, "blush": .9}
+    PAT, NUZZLE = (.5, 1.75), 1.25  # when the stroking repeats, and for how long
+
+    def stroked(base, leaning):
+        def pose(t):
+            share = pulse(t, 0, PAT[0], NUZZLE, .5)
+            result = body.blend(base, leaning, share)
+            phase = TURN * (t - PAT[0]) / NUZZLE
+            add(result, CHEST, 0, 2 * share * math.sin(phase), 0)
+            add(result, NECK, 0, 3 * share * math.sin(phase - .4), 0)
+            add(result, HEAD, 2 * share * math.cos(2 * phase), 6 * share * math.sin(phase - .7), 0)
+            if not base.feet:
+                hold_hands(result, base)
+            return result
+        return pose
+
+    pat = stroked(idle0, key(root=(0, -4.5, 37.8), face=PURR, extra={HEAD: (11, 0, -5), CHEST: (4, 0, 0)}, hands=glad))
+    sitpat = stroked(seated, key(seated, feet=None, face=PURR, extra={HEAD: (11, 0, 0), CHEST: (3, 0, 0)}))
+
+    # --- thinking: a hand at her chin, looking up, for as long as it takes ---
+
+    PONDER = {"BLW_supShape": .6, "BLW_boldShape": .5, "brows": 1.5, "MTH_poutShape": .8}
+    MUSE = (.5, 2.5)
+    chin = dict(R=(CHEST, (-4, -15.5, 18.5), (-.8, -.2, -1), (0, 15, 0)), L=(CHEST, (0, -13, 9), (1, .2, -.5), (0, 50, 0)))
+
+    def musing(base, wondering):
+        def pose(t):
+            share = pulse(t, 0, MUSE[0], 2.0, .42)
+            result = body.blend(base, wondering, share)
+            phase = TURN * (t - MUSE[0]) / 2
+            add(result, HEAD, 1.5 * share * math.sin(phase), 3 * share * math.sin(phase), 0)
+            for bone in ("bone_eye_L", "bone_eye_R"):
+                add(result, bone, 0, 0, 4 * share * math.sin(phase))
+            result.face["EYE_blkShape"] = result.face.get("EYE_blkShape", 0) + pulse(t, 1.5, .1, .04, .14)
+            return result
+        return pose
+
+    upward = {HEAD: (-10, -9, 4), NECK: (-2, 0, 0), "bone_eye_L": (-9, 0, 5), "bone_eye_R": (-9, 0, 5)}
+    think = musing(idle0, key(face=PONDER, extra=upward, hands=chin))
+    sitthink = musing(seated, key(seated, feet=None, face=PONDER, extra=upward, hands=chin))
+
+    # --- dizzy: everything goes round, then she shakes it off ---
+
+    REEL = {"EYE_supShape": .6, "EYE_blkShape": .35, "BLW_sadShape": 1.2, "BLW_boldShape": .7, "brows": 3.0, "MTH_gaspShape": .7, "blush": .4}
+    balance = dict(L=(CHEST, (25, -7, 13), (.6, .4, -1), (0, -35, 0)), R=(CHEST, (-25, -7, 13), (-.6, .4, -1), (0, 35, 0)))
+    reeling = key(root=(0, -4.5, 37.3), face=REEL, feet=apart, extra={CHEST: (3, 0, 0), HEAD: (3, 0, 0)}, hands=balance)
+    clearing = key(root=(0, -4.5, 38.3), face={"EYE_dmgShape": 1.0, "MTH_poutShape": .8}, extra={HEAD: (6, 0, 0)}, hands=glad)
+
+    def dizzy(t):
+        pose = body.keys([(0, idle0), (.3, reeling), (2.35, reeling), (2.6, clearing), (3.05, clearing), (3.42, idle0)], t)
+        share = pulse(t, .05, .4, 1.6, .5)
+        phase = TURN * t / 1.05
+        pose.root += Vector((3.2 * share * math.sin(phase), 1.6 * share * math.cos(phase), 0))
+        for bone, size, late in ((SPINE, 4, 0), (CHEST, 5, .3), (NECK, 5, .7), (HEAD, 11, 1.0)):
+            add(pose, bone, size * share * math.cos(phase - late), size * share * math.sin(phase - late), 0)
+        for bone, late in (("bone_eye_L", 0), ("bone_eye_R", 2.4)):  # each eye on its own way round
+            add(pose, bone, 7 * share * math.cos(1.6 * phase - late), 0, 8 * share * math.sin(1.6 * phase - late))
+        replant(pose)
+        add(pose, HEAD, 0, 0, 17 * pulse(t, 2.5, .12, .35, .15) * math.sin(TURN * (t - 2.5) / .27))
+        return pose
+
     # --- sulk: on her knees with her back half turned, arms folded, cheeks puffed ---
 
     def grumpy(face, yaw, chin, roll=0, eyes=0, shrug=0, chest=-4):
@@ -544,7 +690,21 @@ def make(body):
         "headphones": Clip(18, 12, False, finish(headphones), settle=6),
         "listen": Clip(48, 12, True, finish(listen)),
         "dance": Clip(56, 15, True, finish(dance), start=5, settle=6),
+        "sitdown": Clip(13, 12, False, finish(sitdown), settle=5),
+        "sitblink": Clip(36, 12, False, finish(sitblink), start=4, settle=6),
+        "sitlook": Clip(36, 12, False, finish(sitlook), start=4, settle=6),
+        "sitsway": Clip(72, 12, False, finish(sitsway), start=4, settle=6),
+        "stretch": Clip(35, 12, False, finish(stretching), settle=6),
+        "yawn": Clip(35, 12, False, finish(yawning), settle=6),
+        "preen": Clip(35, 12, False, finish(preen), settle=6),
+        "pat": Clip(28, 12, False, finish(pat), settle=6, hold=(6, 21)),
+        "sitpat": Clip(28, 12, False, finish(sitpat), start=4, settle=6, hold=(6, 21)),
+        "think": Clip(36, 12, False, finish(think), settle=5, hold=(6, 30)),
+        "sitthink": Clip(36, 12, False, finish(sitthink), start=4, settle=5, hold=(6, 30)),
+        "dizzy": Clip(42, 12, False, finish(dizzy), settle=6),
     }
     for name in ("headphones", "dance"):  # their hair joins up with listen's first picture
         clips[name].joins = clips["listen"]
+    for name in ("sitdown", "sitblink", "sitlook", "sitsway", "sitpat", "sitthink"):
+        clips[name].joins = clips["sit"]
     return clips

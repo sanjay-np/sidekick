@@ -323,13 +323,26 @@ def simulate(body, clip, steps=8):
         for _ in range(int(3.0 / tick)):
             hair.step(clip.pose(0.0), tick)
     out = []
+    order = range(frames)
+    if clip.hold:  # go round four times: the hair needs a while to find its way
+        first, end = clip.hold
+        order = [*range(end), *range(first, end), *range(first, end), *range(first, end), *range(end, frames)]
     for lap in range(warm + 1):
-        for i in range(frames):
+        for i in order:
             for k in range(steps):
                 pose = clip.pose(((i + k / steps) / frames) * length)
                 hair.step(pose, tick)
                 if k == 0 and lap == warm:
                     out.append(pose)
+    if clip.hold:  # keep the last round, and let the pictures before it lead up to it
+        begin = end + 2 * (end - first)
+        ease = min(first, 5)
+        for i in range(1, ease):
+            for chain, *_ in CHAINS:
+                for name in chain:
+                    bones = out[first - i].bones
+                    bones[name] = bones[name].slerp(out[begin - i].bones[name], smooth(1 - i / ease))
+        del out[first:begin]
     for first, last in clip.rests:  # ease the last swing out in the 5 frames before, also across the loop's seam
         still = Hair(body)
         still.step(clip.pose(first / clip.fps), None)

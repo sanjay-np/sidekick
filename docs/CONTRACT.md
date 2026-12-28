@@ -59,8 +59,16 @@ The parts of Sidekick meet here. Change this file first if a shared detail has t
 | `listen` | yes | no | `idle` |
 | `dance` | yes | no | `listen` |
 | `sulk` | yes | no | `sit` |
+| `sitdown` | no | no | she sits at once |
+| `sitblink`, `sitlook`, `sitsway` | no | no | not done |
+| `stretch`, `yawn`, `preen` | no | no | not done |
+| `pat`, `sitpat`, `think`, `sitthink` | no, but may have `hold` | no | not done |
+| `dizzy` | no | no | not done |
 
 `walk` may carry `"stride": px`: how far she moves in one loop, so her feet don't slide.
+
+`"hold": [first, end]` in a clip that may have it: the frames from `first` up to, not including, `end` repeat for as long
+as it lasts; then the rest is played. `end` has to be a frame of the clip, and look like `first`.
 
 ## Desktop interface (`src/desktop/mod.rs`)
 
@@ -207,16 +215,36 @@ Now and then she dances for a while. Little notes drift up beside her head.
 - Only whether something plays is read, never what. `playerctld` only repeats others and is skipped.
 - Settings: `music = true`, `music_ignore = ["name"]`: players whose MPRIS name contains it.
 
+## Small things she does by herself
+
+- `sitdown`: from the first picture of `idle` to the first of `sit`. Played backwards to get up. She gets up first
+  for a note, for music and to ask for attention, but goes to sleep where she sits.
+- While she sits she blinks, looks about (`sitlook`) or rocks and hums (`sitsway`), every few seconds. These start and end
+  at the first picture of `sit`.
+- Standing, she stretches, yawns or sees to her hair (`preen`) every 35 to 110 seconds (`calm`: 90 to 240, `lively`: 15 to
+  45, at night 60 to 200): by day mostly the hair, at night mostly yawns, never the same twice in a row. After sitting
+  for more than 25 seconds she stretches every other time.
+- None of that with `--still`, under an open menu or chat, or with a bubble open; blinking and looking about go on.
+
+## Touch
+
+- **Stroking**: the pointer turns round on her head twice within 1.2 seconds, without a button. She leans into it (`pat`, or
+  `sitpat` when seated), with hearts, until 0.6 seconds after the last stroke. It counts as attention and ends sulking. A
+  pointer that only passes is nothing.
+- **Dizzy**: shaken to and fro five times within 1.8 seconds while held, or thrown faster than 1800 pixels a second, she
+  is `dizzy` once she has landed.
+- **Thinking**: while the chat box is open and an answer hasn't begun, she has a hand at her chin (`think`, `sitthink`).
+
 ## Attention
 
 If the user is there but doesn't touch her for a long time, she asks for attention.
 
 - After 60 minutes (`attention_minutes`) she waves. After a twelfth of that time, 5 minutes, she waves
   again. After as long again she is `annoyed` once and then sulks: `sulk`, in a loop, on the spot.
-- She sulks until she is petted or touched in any other way, music plays, she is hidden, or she falls
+- She sulks until she is petted, stroked or touched in any other way, music plays, she is hidden, or she falls
   asleep. Petting her then is as always: `happy`, with hearts. Notes are told as always; afterwards
   she sulks on.
-- Touched means a click or a drag: the pointer may cross her by chance.
+- Touched means a click, a drag or stroking her head: the pointer may cross her by chance.
 - The time starts again whenever she is touched, a bubble is clicked, she wakes up or is called back,
   and when music, the night or "do not disturb" ends.
 - Not at night, while held quiet, with music, with `--still`, or while the menu or a bubble is open.
