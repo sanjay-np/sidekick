@@ -17,7 +17,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
 use super::sherpa::{self, HEARING_RATE, Sherpa, Style};
@@ -42,6 +42,8 @@ const EDGE: usize = RATE * 3 / 10;
 
 /// An open microphone always sends something, if only silence.
 const STALL: Duration = Duration::from_secs(5);
+/// Whether the microphone is muted is known at once, or doesn't matter.
+const ASK: Duration = Duration::from_millis(500);
 /// Time between two levels.
 const LEVEL: Duration = Duration::from_millis(100);
 /// How many sentences are made ahead of the one that is playing.
@@ -159,6 +161,8 @@ fn language(text: &str) -> &'static str {
 
 /// The programs for recording and playing: the first one that works.
 struct Programs {
+    /// They tell whether the microphone is muted. The first one that knows is believed.
+    mute: Vec<Vec<String>>,
     record: Vec<Vec<String>>,
     /// `RATE` stands for the samples a second.
     play: Vec<Vec<String>>,
@@ -168,6 +172,10 @@ impl Programs {
     fn usual() -> Programs {
         let split = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<String>>();
         Programs {
+            mute: vec![
+                split("env LC_ALL=C wpctl get-volume @DEFAULT_AUDIO_SOURCE@"),
+                split("env LC_ALL=C pactl get-source-mute @DEFAULT_SOURCE@"),
+            ],
             record: vec![
                 split("pw-record --raw --rate=16000 --channels=1 --format=s16 --latency=50ms -"),
                 split(
@@ -466,6 +474,10 @@ impl Worker {
 
     /// Everything from opening the microphone to the words.
     fn hear(&self, round: u64) -> Result<()> {
+        // It would give nothing but silence, and she would wait for a word in vain.
+        if let Some(why) = self.programs.mute.iter().find_map(|program| ask_mute(program)) {
+            ensure!(why.is_empty(), "{why}");
+        }
         std::thread::scope(|scope| {
             let (sender, pauses) = channel();
             // The models load while the microphone runs already.
@@ -826,10 +838,48 @@ fn trim(samples: &[f32], block: usize) -> &[f32] {
     &samples[start..end.min(samples.len())]
 }
 
+/// Asks a program about the microphone. None if it can't tell.
+fn ask_mute(program: &[String]) -> Option<&'static str> {
+    let program = Program::start(program, Stdio::null(), Stdio::piped()).ok()?;
+    let mut stream = lock(&program.0).stdout.take()?;
+    let until = Instant::now() + ASK;
+    let mut text = Vec::new();
+    loop {
+        let mut bytes = [0; 256];
+        let left = until.saturating_duration_since(Instant::now());
+        match read_within(&mut stream, &mut bytes, left).ok()? {
+            0 => return why_silent(&String::from_utf8_lossy(&text)),
+            count if text.len() < 4096 => text.extend(&bytes[..count]),
+            _ => return None,
+        }
+    }
+}
+
+/// Why nothing can be heard, or "" if something can. Understands `Volume: 0.80 [MUTED]` from wpctl
+/// and `Mute: yes` from pactl.
+fn why_silent(text: &str) -> Option<&'static str> {
+    if let Some(mute) = text.trim().strip_prefix("Mute: ") {
+        return Some(if mute == "yes" { "Your microphone is muted" } else { "" });
+    }
+    let mut words = text.trim().strip_prefix("Volume: ")?.split(' ');
+    let off = words.next()?.parse::<f64>().ok()? < 0.005;
+    // The key for muting changes only one of the two.
+    Some(match (words.next() == Some("[MUTED]"), off) {
+        (true, true) => "Your microphone is muted, and its volume is at 0 %",
+        (true, false) => "Your microphone is muted",
+        (false, true) => "The volume of your microphone is at 0 %",
+        (false, false) => "",
+    })
+}
+
 /// Reads what is there. 0 at the end, an error if nothing comes for too long.
 fn read_soon(stream: &mut ChildStdout, bytes: &mut [u8]) -> Result<usize> {
+    read_within(stream, bytes, STALL)
+}
+
+fn read_within(stream: &mut ChildStdout, bytes: &mut [u8], limit: Duration) -> Result<usize> {
+    let limit = Timespec { tv_sec: limit.as_secs() as i64, tv_nsec: limit.subsec_nanos().into() };
     loop {
-        let limit = Timespec { tv_sec: STALL.as_secs() as i64, tv_nsec: 0 };
         match poll(&mut [PollFd::new(&*stream, PollFlags::IN)], Some(&limit)) {
             Ok(0) => bail!("The microphone gives no sound"),
             Ok(_) => {}

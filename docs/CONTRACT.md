@@ -276,6 +276,8 @@ protocol and the measurements are in [VOICE-PLAN.md](VOICE-PLAN.md).
 - **The microphone is open only while the box shows it.** `pw-record` (or `parec`) runs from `listen` until the pause after
   speaking, `finish` or `cancel`, and dies with the helper, which dies with her. Closing the box, hiding, locking the
   screen and leaving all cancel. The rigs check that the program is really gone.
+- Before it opens, `wpctl` (or `pactl`) is asked whether it is muted. Then she says so, and it stays closed. If neither
+  can tell within half a second, she listens as usual.
 - Sound stays in memory, the helper leaves no core dumps, and its stderr is thrown away. Only the text goes to the chat.
 - The library is opened at run time from `$XDG_DATA_HOME/sidekick/voice`: she builds and runs without it. Its structs are
   written by hand in `sherpa.rs`; `tools/voice/layout.c` prints the sizes a unit test compares them with. Another version

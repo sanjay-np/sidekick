@@ -150,11 +150,16 @@ fn shell(script: &str) -> Vec<String> {
 impl Rig {
     /// `DIR` in the scripts is a folder of the test's own.
     fn new(name: &str, brains: Fakes, record: &[&str], play: &[&str]) -> Rig {
+        Rig::with_mute(name, brains, &[], record, play)
+    }
+
+    fn with_mute(name: &str, brains: Fakes, mute: &[&str], record: &[&str], play: &[&str]) -> Rig {
         let dir = std::env::temp_dir().join(format!("sidekick-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let place = |script: &&str| shell(&script.replace("DIR", dir.to_str().unwrap()));
         let programs = Programs {
+            mute: mute.iter().map(place).collect(),
             record: record.iter().map(place).collect(),
             play: play.iter().map(place).collect(),
         };
@@ -315,6 +320,45 @@ fn it_tells_what_is_wrong() {
     let news = rig.news.wait(2);
     assert!(matches!(news.last(), Some(Is::Failed { why }) if why == "it is broken"), "{news:?}");
     assert!(!runs(rig.pid("mic").unwrap()));
+}
+
+#[test]
+fn a_muted_microphone_is_not_opened() {
+    // The first one doesn't know.
+    let mute = ["exit 2", "echo 'Volume: 0.00 [MUTED]'"];
+    let rig = Rig::with_mute("muted", Fakes::default(), &mute, &[FILE], &[]);
+    rig.microphone(&[(1.0, true), (2.0, false)]);
+    rig.worker.listen();
+    let why = "Your microphone is muted, and its volume is at 0 %".to_owned();
+    assert_eq!(rig.news.wait(1), [Is::Failed { why }]);
+    assert!(!rig.dir.join("mic").exists());
+}
+
+#[test]
+fn not_knowing_whether_it_is_muted_is_no_obstacle() {
+    for (name, mute) in [
+        ("on", "echo 'Volume: 0.80'"),
+        ("unknown", "echo nonsense"),
+        ("hanging", "exec sleep 60"),
+        ("endless", "exec yes"),
+    ] {
+        let rig = Rig::with_mute(name, Fakes::default(), &[mute], &[FILE], &[]);
+        rig.microphone(&[(1.0, true), (2.0, false)]);
+        rig.worker.listen();
+        assert_eq!(rig.news.wait(3), [Is::Listening, Is::Thinking, heard("13")], "{name}");
+    }
+}
+
+#[test]
+fn it_understands_what_the_programs_say() {
+    let muted = Some("Your microphone is muted");
+    assert_eq!(why_silent("Volume: 0.80\n"), Some(""));
+    assert_eq!(why_silent("Volume: 0.80 [MUTED]\n"), muted);
+    assert_eq!(why_silent("Volume: 0.00\n"), Some("The volume of your microphone is at 0 %"));
+    assert_eq!(why_silent("Mute: yes\n"), muted);
+    assert_eq!(why_silent("Mute: no\n"), Some(""));
+    assert_eq!(why_silent(""), None);
+    assert_eq!(why_silent("Volume: loud"), None);
 }
 
 #[test]

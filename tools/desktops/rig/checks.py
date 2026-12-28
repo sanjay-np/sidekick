@@ -1229,6 +1229,24 @@ def voice_run():
         app.wait(2, "the box to close", amark, event="chat", open=False)
         return "Escape stops her voice, once more closes the box"
 
+    def w7():
+        opened = lambda: (sound / "log").read_text().count("mic-open")
+        before = opened()
+        (sound / "muted").touch()
+        mark = app.mark()
+        tell("talk")
+        box = chat(mark, "a word about the muted microphone", 3, turn="failed", ear="off")["box"]
+        time.sleep(0.3)
+        crop("w-muted", rig.shot(), box, 60)
+        assert opened() == before, "a muted microphone was opened"
+        (sound / "muted").unlink()
+        mark = app.mark()
+        tell("talk")
+        chat(mark, "the microphone to open", ear="open")
+        keyboard.tap("esc")
+        chat(mark, "it to close", 2, ear="off")
+        return "she says so at once, and listens again when it is on"
+
     def w5():
         helper = lambda: subprocess.run(["pgrep", "-f", "voice-worker"], capture_output=True, text=True).stdout.split()
         assert helper(), "no helper to look at"
@@ -1241,6 +1259,7 @@ def voice_run():
         check("w2", "a typed question", w2)
         check("w3", "closing the microphone", w3)
         check("w4", "stopping her voice", w4)
+        check("w7", "a muted microphone", w7)
         check("w5", "quitting", w5)
     app.stop()
     mine.unlink()

@@ -1,0 +1,4 @@
+#!/bin/sh
+# Says what the real one says about the microphone: muted if $STAND_INS/muted is there.
+[ "$*" = "get-volume @DEFAULT_AUDIO_SOURCE@" ] || exit 1
+if [ -e "$STAND_INS/muted" ]; then echo "Volume: 0.00 [MUTED]"; else echo "Volume: 0.80"; fi
