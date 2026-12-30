@@ -1,5 +1,9 @@
 # Sidekick
 
+<p align="center">
+  <img src="docs/images/hello.webp" width="260" alt="She waves, hops, puts on headphones and dances">
+</p>
+
 A small chibi companion who lives along the bottom of your screen. She looks around, strolls, sits
 down, naps while you're away, waves when you come back and listens to your music with you. Works on
 Linux, on Wayland and X11, with no particular desktop needed.
@@ -9,6 +13,10 @@ made, sold or endorsed by Unity Technologies Japan.
 
 ## Playing with her
 
+<p align="center">
+  <img src="docs/images/poses.webp" alt="Petted, carried, dancing to music, reading, drinking tea, at a tiny laptop, annoyed and asleep">
+</p>
+
 | Do this | She does this |
 |---|---|
 | Click her head | hops happily |
@@ -16,23 +24,26 @@ made, sold or endorsed by Unity Technologies Japan.
 | Click her several times quickly | gets annoyed |
 | Drag her, let go or throw her | dangles, falls, lands |
 | Shake her or throw her hard | is dizzy for a moment |
-| Right-click her | opens her menu: talk, hide, do not disturb, size, quit |
+| Right-click her | opens her menu: talk (if the chat is on), hide, do not disturb, size, quit |
 | Double-click her body | opens the chat, if it is switched on |
 | Leave for 10 minutes, or lock the screen | nods off; wakes and waves when you return |
 | Play music or a video | puts headphones on, listens, dances now and then |
 | Ignore her for an hour | waves twice, then sulks until you pet her or play music |
 
 In between she stretches, yawns, sees to her hair, rocks on her heels, or sits down and hums.
-Sitting, she may take a book, a cup of tea or a tiny laptop. Once in a while she sneezes, or stumbles on a
-stroll. In the chat she cups her ear while you speak, has a hand at her chin while she looks for an answer,
-and talks along when it is read aloud.
+Sitting, she may take a book, a cup of tea or a tiny laptop. Once in a while she sneezes, or stumbles
+on a stroll.
 
-In the morning she stretches and says hello. At night she strolls less, sits more, yawns more, naps sooner, and
-waves with her eyes half shut. Clicks beside her go to whatever is behind.
+In the morning she stretches and waves hello. At night she strolls less, sits more, yawns more, naps
+sooner, and waves with her eyes half shut. Clicks beside her go to whatever is behind.
 
 For the music she asks your media players (MPRIS) only whether they play, never what.
 
+<img src="docs/images/menu.png" width="420" alt="Her menu: talk to me, hide for 1 hour, do not disturb for 1 hour, size, quit">
+
 ## Let her tell you things
+
+<img src="docs/images/bubble.png" width="420" alt="She waves; a bubble from make says that the build finished">
 
 Any program can have her say something:
 
@@ -41,22 +52,31 @@ make; sidekick say "build finished"
 sleep 240; sidekick say --from Kitchen "tea's ready"
 ```
 
-She waves and shows it in a bubble, or cheers or hangs her head if you say it is good or bad news; click the bubble to close it. If you are away, she keeps it until
-you come back.
+She waves and shows it in a bubble; click the bubble to close it. For good news she cheers instead, and
+for bad news she hangs her head:
+
+```sh
+if make; then sidekick say --mood glad "build finished"; else sidekick say --mood sad "build failed"; fi
+```
+
+If you are away, hide her or hold her notes, she keeps them for an hour, and those with
+`--for 0` for eight.
 
 | Command | |
 |---|---|
 | `sidekick say TEXT...` | `-` reads the text from stdin |
 | `sidekick say --for SECONDS ...` | how long it stays; `0` until you click it |
+| `sidekick say --from NAME ...` | who it is from |
 | `sidekick say --key NAME ...` | a later note with the same key replaces this one |
 | `sidekick say --mood glad ...` | good news; `sad` for bad news |
 | `sidekick unsay NAME` | takes the note with that key back |
 | `sidekick quiet 30`, `sidekick quiet off` | holds notes for 30 minutes, or no longer |
-| `sidekick hide`, `sidekick show`, `sidekick quit` | |
+| `sidekick hide`, `sidekick show`, `sidekick quit` | sends her away, calls her back, closes her |
 
 ### Coding agents
 
-She can tell you when a coding agent needs your OK, and when a turn of more than 30 seconds is done.
+She can tell you when a coding agent needs your OK, and when a turn of more than 30 seconds is done: she
+cheers if it finished and hangs her head if it stopped with an error.
 She learns only what happened, the session's id and the name of the project's folder, never what was
 typed, answered or run.
 
@@ -84,6 +104,8 @@ Settings → Notifications → Actions there, for "On GitHub".
 
 ## Talk to her
 
+<img src="docs/images/chat.png" width="440" alt="Her chat box with a question, her answer and a line to type in">
+
 With `chat = true` in her settings you can ask her things. She answers through your own
 [OpenCode 2](https://opencode.ai), which has to be installed; she starts its server if it isn't running.
 What you type goes to the model OpenCode uses, or to the one in `chat_model`.
@@ -101,8 +123,9 @@ Mod+S repeat=false { spawn "/home/YOU/.local/bin/sidekick" "chat"; }
 | Escape | stops an answer that is coming, otherwise closes the box |
 | Up, Down, Page Up, Page Down, the wheel | scroll the answer |
 
-If you close the box early, she tells you the answer in a bubble; click it to get back. `sidekick ask TEXT`
-asks from a terminal or a script, and `sidekick chat new` begins a new conversation.
+While she looks for an answer she has a hand at her chin. If you close the box early, she tells you the
+answer in a bubble; click it to get back. `sidekick ask TEXT` asks from a terminal or a script, and
+`sidekick chat new` begins a new conversation.
 
 She can only talk: in her conversations every tool is denied but reading, which has to ask her first, and she
 always says no. (OpenCode's free models refuse a conversation without it.) She checks these rules before each
@@ -114,8 +137,8 @@ Pasting and input methods such as fcitx and ibus don't work in the box yet.
 ### Talk aloud
 
 She can also listen and speak, in English. All of that happens on your computer: no sound leaves it or is
-saved, and only the written question goes to the model. You need PipeWire or PulseAudio, a 64-bit PC and 700 MB of
-free disk while installing, 322 MB afterwards.
+saved, and only the written question goes to the model. You need PipeWire or PulseAudio, a 64-bit PC
+(x86-64, with glibc) and 700 MB of free disk while installing, 322 MB afterwards.
 
 ```sh
 sidekick voice install     # downloads 286 MB from the sherpa-onnx project
@@ -128,14 +151,15 @@ in niri:
 Mod+Shift+S repeat=false { spawn "/home/YOU/.local/bin/sidekick" "talk"; }
 ```
 
-- Speak when the box says "Listening…". When you pause, she sends it; the same key or Enter sends it sooner, and
-  Escape forgets it. The microphone in the box does the same as the key.
-- The microphone is open only while the box shows it.
-- She reads her answers aloud if you spoke the question. Escape stops her voice, and so does closing the box.
+- Speak when the box says "Listening…"; she cups her ear. When you pause, she sends it; the same key or
+  Enter sends it sooner, and Escape forgets it. The microphone in the box does the same as the key.
+- The microphone is open only while the box shows it. If it is muted, she tells you instead of listening.
+- She reads her answers aloud if you spoke the question, and her mouth moves along. Escape stops her voice,
+  and so does closing the box.
 - `voice_name` chooses one of five voices and `voice_pitch` raises it by so many half tones.
 
 A helper process does the work. It needs up to 600 MB of memory, and is gone after two quiet minutes.
-`sidekick voice remove` deletes the download.
+`sidekick voice status` tells whether the download is there, and `sidekick voice remove` deletes it.
 
 ## Install
 
@@ -162,6 +186,9 @@ cp ~/.local/share/applications/sidekick.desktop ~/.config/autostart/
 
 Window managers that ignore that folder have their own way, for example `exec ~/.local/bin/sidekick` in
 sway and i3. Use only one of the two.
+
+**Update:** `git pull`, repeat the commands above, then `sidekick quit` and start her again. Don't leave out
+the pictures: new things she does need new ones.
 
 **Remove:** delete those files (also the one in `~/.config/autostart`), `~/.local/share/sidekick` and
 `~/.local/state/sidekick`.
@@ -225,12 +252,27 @@ A character is a folder with a `pack.json` and one picture sheet per animation. 
 [docs/CONTRACT.md](docs/CONTRACT.md). `sidekick --check FOLDER` tells you what's wrong with one, and
 `sidekick --pack FOLDER` runs it. Only share characters you have permission to use.
 
+## Working on her
+
+```sh
+cargo test                                      # the program itself
+node --test tools/opencode-plugin.test.mjs      # the OpenCode plugin
+tools/test_hook.py                              # hooks stay silent and quick; needs a release build
+tools/desktops/run.sh all                       # real desktops in Podman containers
+tools/readme_pictures.sh                        # makes the pictures on this page again
+```
+
+[docs/CONTRACT.md](docs/CONTRACT.md) describes how she behaves and how the parts fit together,
+[tools/desktops/README.md](tools/desktops/README.md) the test desktops. `tools/heavy.sh COMMAND` runs a build
+or test with a memory limit, one at a time, for computers with little memory.
+
 ## Licences
 
 - **Code:** MIT, see [LICENSE](LICENSE).
-- **What `sidekick voice install` downloads** isn't part of her: sherpa-onnx (Apache 2.0), Moonshine and Silero VAD
-  (MIT), and Supertonic 3 (OpenRAIL-M, which forbids harmful uses). Their licences are kept beside them.
-- **Unity-chan's pictures** (`assets/unity-chan`): the Unity-chan License 3.0, in
+- **What `sidekick voice install` downloads** isn't part of her: sherpa-onnx (Apache 2.0), Moonshine and
+  Silero VAD (MIT), and Supertonic 3 (OpenRAIL-M, which forbids harmful uses). Their licences are kept
+  beside them.
+- **Unity-chan's pictures** (`assets/unity-chan`, and those on this page in `docs/images`): the Unity-chan License 3.0, in
   [assets/unity-chan/License](assets/unity-chan/License). If you pass them on, keep that folder and the
   line `© Unity Technologies Japan/UCL`. **They must not be used as training data or input for AI image
   generation.**
