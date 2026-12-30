@@ -181,7 +181,7 @@ Usage: sidekick [OPTIONS]
   --help               show this text
 
 Commands:
-  say [--from NAME] [--key KEY] [--for SECONDS] TEXT...
+  say [--from NAME] [--key KEY] [--for SECONDS] [--mood glad|sad] TEXT...
                        she shows the text in a bubble; - reads it from stdin
   unsay KEY            take the note with that key back
   hide, show           send her away, call her back
