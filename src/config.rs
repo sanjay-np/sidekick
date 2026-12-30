@@ -3,14 +3,14 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::desktop::Request;
 
 pub const MIN_HEIGHT: f64 = 96.0;
 pub const MAX_HEIGHT: f64 = 320.0;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Activity {
     Calm,
@@ -42,9 +42,10 @@ struct File {
     voice_name: Option<u8>,
     voice_pitch: Option<f64>,
     voice_replies: Option<Replies>,
+    voice_language: Option<String>,
 }
 
-const KEYS: [&str; 20] = [
+const KEYS: [&str; 21] = [
     "height",
     "activity",
     "nap_after_seconds",
@@ -65,10 +66,22 @@ const KEYS: [&str; 20] = [
     "voice_name",
     "voice_pitch",
     "voice_replies",
+    "voice_language",
 ];
 
+/// The languages she can listen to and speak: those of the speaking model, which reads Nepali as if
+/// it were Hindi.
+pub const LANGUAGES: [&str; 32] = [
+    "en", "ar", "bg", "cs", "da", "de", "el", "es", "et", "fi", "fr", "hi", "hr", "hu", "id", "it",
+    "ja", "ko", "lt", "lv", "ne", "nl", "pl", "pt", "ro", "ru", "sk", "sl", "sv", "tr", "uk", "vi",
+];
+
+pub fn language(code: &str) -> Option<&'static str> {
+    LANGUAGES.into_iter().find(|known| *known == code)
+}
+
 /// Which answers she reads aloud.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Replies {
     /// Those to spoken questions.
@@ -156,6 +169,8 @@ pub struct Config {
     pub voice_name: u8,
     pub voice_pitch: f64,
     pub voice_replies: Replies,
+    /// The language she listens to and speaks, one of `LANGUAGES`.
+    pub voice_language: &'static str,
     pub seed: Option<u64>,
     pub still: bool,
     pub log: bool,
@@ -198,7 +213,7 @@ Click her head to pet her, drag to carry or throw her, right-click for her menu.
 Settings: ~/.config/sidekick/config.toml (height, activity, nap_after_seconds,
 hide_minutes, night, agent_after_seconds, font, music, music_ignore,
 attention_minutes, battery, disk, github, chat, chat_model,
-voice, voice_name, voice_pitch, voice_replies, pack).
+voice, voice_name, voice_pitch, voice_replies, voice_language, pack).
 ";
 
 /// A folder from an XDG variable, or its default below the home folder.
@@ -209,7 +224,20 @@ pub fn xdg_dir(variable: &str, default: &str) -> Option<PathBuf> {
 
 impl Config {
     /// Reads the command line and the user's config file.
+    /// The config file and the command line.
     pub fn load() -> Result<Config> {
+        let args = std::env::args_os().skip(1).map(|arg| {
+            arg.into_string().map_err(|arg| anyhow::anyhow!("not valid UTF-8: {}", arg.display()))
+        });
+        Config::with(args.collect::<Result<_>>()?)
+    }
+
+    /// The config file alone, for commands with a line of their own.
+    pub fn of_file() -> Result<Config> {
+        Config::with(Vec::new())
+    }
+
+    fn with(args: Vec<String>) -> Result<Config> {
         let path =
             xdg_dir("XDG_CONFIG_HOME", ".config").map(|dir| dir.join("sidekick/config.toml"));
         let text = match &path {
@@ -228,10 +256,7 @@ impl Config {
         for key in unknown {
             eprintln!("sidekick: unknown key \"{key}\" in {}", path.display());
         }
-        let args = std::env::args_os().skip(1).map(|arg| {
-            arg.into_string().map_err(|arg| anyhow::anyhow!("not valid UTF-8: {}", arg.display()))
-        });
-        Config::build(file, path.parent().unwrap_or(Path::new("")), args.collect::<Result<_>>()?)
+        Config::build(file, path.parent().unwrap_or(Path::new("")), args)
     }
 
     fn build(file: File, config_dir: &Path, args: Vec<String>) -> Result<Config> {
@@ -264,6 +289,15 @@ impl Config {
             voice_name: file.voice_name.unwrap_or(1),
             voice_pitch: file.voice_pitch.unwrap_or(0.0),
             voice_replies: file.voice_replies.unwrap_or_default(),
+            voice_language: match &file.voice_language {
+                None => LANGUAGES[0],
+                Some(code) => language(code).with_context(|| {
+                    format!(
+                        "voice_language must be one of {}, not \"{code}\"",
+                        LANGUAGES.join(", ")
+                    )
+                })?,
+            },
             seed: None,
             still: false,
             log: false,
@@ -449,7 +483,14 @@ mod tests {
         let config = build(text, &[]).unwrap();
         assert_eq!((config.voice, config.voice_name, config.voice_pitch), (true, 4, 2.5));
         assert_eq!(config.voice_replies, Replies::Always);
-        for wrong in ["voice_name = 0", "voice_pitch = 20.0", "voice_replies = \"loud\""] {
+        assert_eq!(config.voice_language, "en");
+        assert_eq!(build("voice_language = \"ne\"", &[]).unwrap().voice_language, "ne");
+        for wrong in [
+            "voice_name = 0",
+            "voice_pitch = 20.0",
+            "voice_replies = \"loud\"",
+            "voice_language = \"xx\"",
+        ] {
             assert!(build(wrong, &[]).is_err(), "{wrong}");
         }
     }

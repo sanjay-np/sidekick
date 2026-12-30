@@ -1,7 +1,7 @@
 //! Her chat box: what the user asked, her answer, and the line being typed.
 
 use super::*;
-use crate::talk::{Draft, Ear, LEVELS, Turn};
+use crate::talk::{Ear, LEVELS, Turn};
 use crate::text::Page;
 
 const WIDTH: f64 = 320.0;
@@ -63,6 +63,7 @@ struct Shown {
     focused: bool,
     first: usize,
     caret: usize,
+    unfinished: (usize, usize),
     dots: i64,
     ear: Ear,
     missed: bool,
@@ -151,6 +152,21 @@ impl ChatBox {
         new.into_iter().chain([place(Spot::Close)]).chain(ear).collect()
     }
 
+    /// The caret on the screen: left, top and height.
+    pub fn caret(&self) -> Option<(f64, f64, f64)> {
+        let (shown, _) = self.drawn.as_ref()?;
+        let px = |v: f64| (v * self.frame.scale).round() as i32;
+        let (from, count) = self.typed;
+        let (at, across) = self.draft.1.place(shown.caret);
+        let high = count as i32 * px(TEXT_LINE) + px(FIELD_Y);
+        let below = px(PAD - 2.0) + px(PAD) - px(PAD - 4.0);
+        let x = self.frame.place.x + px(PAD) + px(FIELD_X) + across;
+        let y = self.frame.place.y + self.frame.place.h - below - high
+            + at.saturating_sub(from) as i32 * px(TEXT_LINE);
+        let logical = |v: i32| f64::from(v) / self.frame.scale;
+        Some((logical(x), logical(y), logical(px(TEXT_LINE))))
+    }
+
     /// Where a button is in the box.
     fn spot(&self, spot: Spot) -> Px {
         let px = |v: f64| (v * self.frame.scale).round() as i32;
@@ -211,8 +227,10 @@ impl ChatBox {
             fresh = true;
         }
         let field = self.width - 2 * px(FIELD_X) - self.ear;
-        if self.draft.0 != talk.draft.text {
-            self.draft = (talk.draft.text.clone(), text.page(&talk.draft.text, plain(INK), field));
+        let (typed, caret, unfinished) = talk.line();
+        if self.draft.0 != typed {
+            let page = text.page(&typed, plain(INK), field);
+            self.draft = (typed, page);
             fresh = true;
         }
         self.has_new = talk.turn != Turn::None;
@@ -222,7 +240,6 @@ impl ChatBox {
         self.seen = lines.min(self.most);
         let last = lines - self.seen;
         let first = self.first.map_or(last, |first| first.min(last));
-        let Draft { caret, .. } = talk.draft;
         let (line, _) = self.draft.1.place(caret);
         let listens = talk.ear != Ear::Off;
         let count = if listens { 1 } else { self.draft.1.lines().min(DRAFT_LINES) };
@@ -252,6 +269,7 @@ impl ChatBox {
             focused,
             first,
             caret,
+            unfinished,
             dots,
             ear,
             missed,
@@ -373,6 +391,20 @@ impl ChatBox {
         } else {
             let look = look(scale, TEXT_SIZE, TEXT_LINE, INK);
             canvas.write(&text.draw_page(&self.draft.1, look, from, count), x, y);
+        }
+        // As everywhere, a line below what isn't finished.
+        let (start, end) = shown.unfinished;
+        if start < end {
+            let (first, left) = self.draft.1.place(start);
+            let (last, right) = self.draft.1.place(end);
+            for at in first.max(from)..=last.min(from + count - 1) {
+                let left = if at == first { left } else { 0 };
+                let right =
+                    if at == last { right } else { self.width - 2 * px(FIELD_X) - self.ear };
+                let (left, right) = (left.min(right), left.max(right));
+                let (y, h) = (y + (at - from) as i32 * line + line - px(2.0), px(1.0).max(1));
+                canvas.pill(Px { x: x + left, y, w: right - left, h }, 0, ROSE);
+            }
         }
         if shown.focused {
             let (at, across) = self.draft.1.place(shown.caret);

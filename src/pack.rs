@@ -946,6 +946,20 @@ mod tests {
         }
     }
 
+    /// Other folders may lack clips, and nobody would notice if ours lost one.
+    #[test]
+    fn unity_chan_has_every_clip() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/unity-chan");
+        let pack = Pack::open(&dir).unwrap();
+        let lost: Vec<_> =
+            Clip::ALL.into_iter().filter(|clip| !pack.has(*clip)).map(Clip::name).collect();
+        assert!(lost.is_empty(), "pack.json lacks {lost:?}");
+        for clip in Clip::ALL {
+            let sheet = dir.join(format!("{}.png", clip.name()));
+            assert!(sheet.exists(), "{} is missing", sheet.display());
+        }
+    }
+
     #[test]
     fn missing_clips_fall_back() {
         let folder = folder("fallback", &manifest(), &drawing());

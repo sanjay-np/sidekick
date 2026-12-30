@@ -2,7 +2,8 @@
 //! the whole usable area, of which only the changed parts are redrawn.
 
 use std::collections::VecDeque;
-use std::os::fd::AsFd;
+use std::fs::File;
+use std::os::fd::{AsFd, OwnedFd};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -10,6 +11,9 @@ use anyhow::{Context, Result};
 use smithay_client_toolkit::compositor::{
     CompositorHandler, CompositorState, FrameCallbackData, Region,
 };
+use smithay_client_toolkit::data_device_manager::DataDeviceManagerState;
+use smithay_client_toolkit::data_device_manager::data_device::{DataDevice, DataDeviceHandler};
+use smithay_client_toolkit::data_device_manager::data_offer::{DataOfferHandler, DragOffer};
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
 use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
 use smithay_client_toolkit::seat::keyboard::{
@@ -19,6 +23,7 @@ use smithay_client_toolkit::seat::pointer::{
     AxisScroll, BTN_LEFT, BTN_RIGHT, CursorIcon, PointerEvent, PointerEventKind, PointerHandler,
     ThemeSpec, ThemedPointer,
 };
+use smithay_client_toolkit::seat::touch::TouchHandler;
 use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
 use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::shell::wlr_layer::{
@@ -34,30 +39,40 @@ use wayland_client::backend::WaylandError;
 use wayland_client::globals::{GlobalList, registry_queue_init};
 use wayland_client::protocol::{
     wl_callback::{self, WlCallback},
+    wl_data_device::WlDataDevice,
+    wl_data_device_manager::DndAction,
     wl_keyboard::WlKeyboard,
     wl_output::{Transform, WlOutput},
     wl_pointer::WlPointer,
     wl_seat::WlSeat,
     wl_shm::Format,
     wl_surface::WlSurface,
+    wl_touch::WlTouch,
 };
 use wayland_client::{Connection, DispatchError, EventQueue, Proxy, QueueHandle};
 use wayland_protocols::wp::fractional_scale::v1::client::{
     wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
     wp_fractional_scale_v1::{self, WpFractionalScaleV1},
 };
+use wayland_protocols::wp::text_input::zv3::client::{
+    zwp_text_input_manager_v3::ZwpTextInputManagerV3,
+    zwp_text_input_v3::{self, ContentHint, ContentPurpose, ZwpTextInputV3},
+};
 use wayland_protocols::wp::viewporter::client::{
     wp_viewport::WpViewport, wp_viewporter::WpViewporter,
 };
 
-use super::keys::{Mods, Repeat, meaning};
-use super::{Area, Button, Desktop, Event, Sprite, WHEEL_STEP, Watch};
+use super::keys::{Mods, Repeat, meaning, typed};
+use super::touch::Finger;
+use super::{Area, Button, Desktop, Event, Key, Sprite, WHEEL_STEP, Watch};
 
 /// Alpha from which a pixel can be clicked.
 const CLICKABLE: u8 = 32;
 const MAX_BUFFERS: usize = 3;
 /// Pause before making a new surface when the compositor closed the last one.
 const REOPEN_AFTER: Duration = Duration::from_secs(1);
+/// Kinds of text in a clipboard, the best first.
+const TEXTS: [&str; 4] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "STRING"];
 /// How long a compositor has to show whether it gives the keyboard to whoever asks nicely.
 const TRY_FOR: Duration = Duration::from_millis(250);
 
@@ -99,6 +114,13 @@ struct State {
     /// For fractional scales, when both are offered.
     fractional: Option<(WpFractionalScaleManagerV1, WpViewporter)>,
     pointers: Vec<(WlSeat, ThemedPointer)>,
+    touchscreens: Vec<(WlSeat, WlTouch)>,
+    finger: Finger,
+    clipboard: Option<DataDeviceManagerState>,
+    /// Where input methods such as fcitx and ibus come in, and on-screen keyboards.
+    composers: Option<ZwpTextInputManagerV3>,
+    /// The text of the clipboard, asked for a moment ago.
+    paste: Option<File>,
     surface: Option<Surface>,
     reopen_at: Instant,
     /// What should be on the screen.
@@ -117,6 +139,13 @@ struct State {
 /// `type_here(false)`, so no key can come at any other time.
 struct Typing {
     keyboards: Vec<(WlSeat, WlKeyboard)>,
+    /// They tell what is in the clipboard.
+    clipboards: Vec<(WlSeat, DataDevice)>,
+    composers: Vec<Composer>,
+    /// What an input method is composing, and where the caret is in it.
+    unfinished: (String, usize),
+    /// Where the caret is on the screen.
+    caret: (f64, f64, f64),
     catcher: Option<Catcher>,
     /// She has the keyboard, and had it when the app last heard.
     focused: bool,
@@ -126,6 +155,15 @@ struct Typing {
     hold: Hold,
     mods: Mods,
     repeat: Repeat,
+}
+
+/// A line to an input method. What it says counts only once it says that it is done.
+struct Composer {
+    seat: WlSeat,
+    input: ZwpTextInputV3,
+    on: bool,
+    unfinished: (String, usize),
+    finished: String,
 }
 
 /// An invisible pixel that takes the keyboard. Compositors give it to a new surface that asks for
@@ -217,6 +255,9 @@ impl Drop for Typing {
         for (_, keyboard) in &self.keyboards {
             release(keyboard);
         }
+        for composer in &self.composers {
+            composer.input.destroy();
+        }
     }
 }
 
@@ -269,6 +310,11 @@ impl Wayland {
             layer_shell: LayerShell::bind(&globals, &handle).context("no layer shell")?,
             fractional: scaler.ok().zip(viewporter.ok()),
             pointers: Vec::new(),
+            touchscreens: Vec::new(),
+            finger: Finger::default(),
+            clipboard: DataDeviceManagerState::bind(&globals, &handle).ok(),
+            composers: globals.bind(&handle, 1..=1, Quiet).ok(),
+            paste: None,
             surface: None,
             reopen_at: Instant::now(),
             wanted: None,
@@ -348,6 +394,9 @@ impl Desktop for Wayland {
                 return Ok(events);
             }
             self.upkeep()?;
+            if let Some(pipe) = self.state.paste.take() {
+                self.watch.paste(pipe)?;
+            }
             if self.state.events.iter().any(Event::is_input) {
                 self.watch.touched(&mut events);
             }
@@ -365,8 +414,17 @@ impl Desktop for Wayland {
                     until = until.min(end);
                 }
             }
+            if let Some(due) = self.state.finger.due() {
+                until = until.min(due);
+            }
             let woken = self.watch.sleep(self.conn.as_fd(), until, &mut events)?;
             readable = woken.display;
+            if !readable {
+                self.state.events.extend(self.state.finger.take(Instant::now()));
+                if !self.state.events.is_empty() {
+                    continue;
+                }
+            }
             // Only when there is no news: the key may have been let go in the meantime.
             if !readable && let Some(typing) = &mut self.state.typing {
                 let keys = typing.repeat.take(Instant::now()).iter().copied().map(Event::Key);
@@ -391,17 +449,112 @@ impl Desktop for Wayland {
             self.state.take_keyboard(&handle)?;
         } else {
             self.state.give_keyboard_back();
+            self.watch.forget_paste();
         }
         self.flush();
         Ok(())
     }
+
+    fn unfinished(&self) -> (&str, usize) {
+        let typing = self.state.typing.as_ref();
+        typing.map_or(("", 0), |typing| (&typing.unfinished.0, typing.unfinished.1))
+    }
+
+    fn caret_at(&mut self, place: (f64, f64, f64)) {
+        let high = self.state.high();
+        if let Some(typing) = &mut self.state.typing
+            && std::mem::replace(&mut typing.caret, place) != place
+        {
+            for composer in typing.composers.iter().filter(|composer| composer.on) {
+                composer.tell_caret(place, high);
+                composer.input.commit();
+            }
+            self.flush();
+        }
+    }
+}
+
+impl Composer {
+    /// The place counts from the corner of the surface that has the keyboard: the catcher, a pixel
+    /// in the lower left corner of an area `high` pixels high.
+    fn tell_caret(&self, (x, y, h): (f64, f64, f64), high: f64) {
+        self.input.set_cursor_rectangle(x as i32, (y - (high - 1.0)) as i32, 1, h as i32);
+    }
+}
+
+/// Belongs to every `Composer`.
+struct Composing;
+
+impl Dispatch2<ZwpTextInputV3, State> for Composing {
+    fn event(
+        &self,
+        state: &mut State,
+        input: &ZwpTextInputV3,
+        event: zwp_text_input_v3::Event,
+        _: &Connection,
+        _: &QueueHandle<State>,
+    ) {
+        let high = state.high();
+        let Some(typing) = &mut state.typing else { return };
+        let Some(composer) = typing.composers.iter_mut().find(|known| known.input == *input) else {
+            return;
+        };
+        match event {
+            zwp_text_input_v3::Event::Enter { .. } => {
+                input.enable();
+                input.set_content_type(ContentHint::Multiline, ContentPurpose::Normal);
+                composer.tell_caret(typing.caret, high);
+                input.commit();
+                composer.on = true;
+            }
+            zwp_text_input_v3::Event::Leave { .. } => {
+                input.disable();
+                input.commit();
+                composer.on = false;
+                (composer.unfinished, composer.finished) = Default::default();
+                if !std::mem::take(&mut typing.unfinished).0.is_empty() {
+                    state.events.push_back(Event::Unfinished);
+                }
+            }
+            zwp_text_input_v3::Event::PreeditString { text, cursor_begin, .. } => {
+                let text = text.unwrap_or_default();
+                let caret = usize::try_from(cursor_begin).unwrap_or(text.len()).min(text.len());
+                composer.unfinished = (text, caret);
+            }
+            zwp_text_input_v3::Event::CommitString { text } => {
+                composer.finished = text.unwrap_or_default();
+            }
+            zwp_text_input_v3::Event::Done { .. } => {
+                let finished = std::mem::take(&mut composer.finished);
+                let unfinished = std::mem::take(&mut composer.unfinished);
+                let keys = typed(&finished).into_iter().map(Event::Key);
+                state.events.extend(keys);
+                if typing.unfinished != unfinished {
+                    typing.unfinished = unfinished;
+                    state.events.push_back(Event::Unfinished);
+                }
+            }
+            // She doesn't tell what is around the caret, so nothing there can be deleted.
+            _ => {}
+        }
+    }
 }
 
 impl State {
+    /// The height of the area she may use.
+    fn high(&self) -> f64 {
+        let size = self.surface.as_ref().and_then(|surface| surface.size);
+        size.map_or(1.0, |(_, high)| high.into())
+    }
+
     fn take_keyboard(&mut self, handle: &QueueHandle<State>) -> Result<()> {
         if self.typing.is_none() {
             self.typing = Some(Typing {
                 keyboards: Vec::new(),
+                clipboards: Vec::new(),
+                composers: Vec::new(),
+                unfinished: Default::default(),
+                caret: Default::default(),
                 catcher: None,
                 focused: false,
                 told: false,
@@ -441,12 +594,46 @@ impl State {
 
     fn give_keyboard_back(&mut self) {
         if self.typing.take().is_some() {
-            self.events.retain(|event| !matches!(event, Event::Key(_) | Event::Unfocused));
+            self.events.retain(|event| {
+                !matches!(event, Event::Key(_) | Event::Unfocused | Event::Unfinished)
+            });
+            self.paste = None;
+        }
+    }
+
+    /// Asks the program that owns the clipboard for its text.
+    fn ask_for_paste(&mut self, keyboard: &WlKeyboard) {
+        let Some(typing) = &self.typing else { return };
+        let seat =
+            typing.keyboards.iter().find(|(_, known)| known == keyboard).map(|(seat, _)| seat);
+        let device = typing.clipboards.iter().find(|(owner, _)| Some(owner) == seat);
+        let Some(offer) = device.and_then(|(_, device)| device.data().selection_offer()) else {
+            return;
+        };
+        let kind = offer.with_mime_types(|offered| {
+            TEXTS
+                .into_iter()
+                .find(|text| offered.iter().any(|kind| kind.eq_ignore_ascii_case(text)))
+        });
+        if let Some(pipe) = kind.and_then(|kind| offer.receive(kind.into()).ok()) {
+            self.paste = Some(OwnedFd::from(pipe).into());
         }
     }
 
     fn listen(&mut self, handle: &QueueHandle<State>, seat: WlSeat) {
         let Some(typing) = &mut self.typing else { return };
+        if let Some(clipboard) = &self.clipboard {
+            typing.clipboards.push((seat.clone(), clipboard.get_data_device(handle, &seat)));
+        }
+        if let Some(composers) = &self.composers {
+            typing.composers.push(Composer {
+                input: composers.get_text_input(&seat, handle, Composing),
+                seat: seat.clone(),
+                on: false,
+                unfinished: Default::default(),
+                finished: String::new(),
+            });
+        }
         match self.seats.get_keyboard(handle, &seat, None) {
             Ok(keyboard) => typing.keyboards.push((seat, keyboard)),
             Err(error) => eprintln!("sidekick: no keyboard: {error}"),
@@ -455,6 +642,10 @@ impl State {
 
     fn stop_listening(&mut self, seat: &WlSeat) {
         let Some(typing) = &mut self.typing else { return };
+        typing.clipboards.retain(|(owner, _)| owner != seat);
+        for composer in typing.composers.extract_if(.., |composer| composer.seat == *seat) {
+            composer.input.destroy();
+        }
         let before = typing.keyboards.len();
         for (_, keyboard) in typing.keyboards.extract_if(.., |(owner, _)| owner == seat) {
             release(&keyboard);
@@ -668,6 +859,15 @@ impl State {
         }
     }
 
+    fn no_more_touch(&mut self, seat: &WlSeat) {
+        for (_, touch) in self.touchscreens.extract_if(.., |(owner, _)| owner == seat) {
+            if touch.version() >= 3 {
+                touch.release();
+            }
+            self.events.extend(self.finger.cancel());
+        }
+    }
+
     fn set_cursor(&self, conn: &Connection, pointer: &WlPointer, icon: CursorIcon) {
         let themed = self.pointers.iter().find(|(_, themed)| themed.pointer() == pointer);
         if let Some((_, themed)) = themed {
@@ -683,6 +883,7 @@ impl LayerShellHandler for State {
             self.surface = None;
             self.reopen_at = Instant::now() + REOPEN_AFTER;
             self.leave();
+            self.events.extend(self.finger.cancel());
         }
         if self.catcher(layer.wl_surface()).is_some()
             && let Some(typing) = &mut self.typing
@@ -834,6 +1035,101 @@ impl PointerHandler for State {
     }
 }
 
+/// What a finger does is told as a mouse would: see `Finger`. When it goes she isn't told that the
+/// pointer left, or a menu opened with it would close.
+impl TouchHandler for State {
+    fn down(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlTouch,
+        _: u32,
+        _: u32,
+        surface: WlSurface,
+        id: i32,
+        position: (f64, f64),
+    ) {
+        if self.is_ours(&surface) {
+            if let Some(typing) = &mut self.typing {
+                typing.clicked = Some(Instant::now());
+            }
+            self.finger.down(id, position, Instant::now());
+        }
+    }
+
+    fn up(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlTouch, _: u32, _: u32, id: i32) {
+        self.events.extend(self.finger.up(id));
+    }
+
+    fn motion(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlTouch,
+        _: u32,
+        id: i32,
+        position: (f64, f64),
+    ) {
+        self.events.extend(self.finger.moved(id, position));
+    }
+
+    fn cancel(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlTouch) {
+        self.events.extend(self.finger.cancel());
+    }
+
+    fn shape(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlTouch,
+        _: i32,
+        _: f64,
+        _: f64,
+    ) {
+    }
+
+    fn orientation(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlTouch, _: i32, _: f64) {}
+}
+
+/// She only ever reads the clipboard, and only when asked to paste. Nothing can be dropped on her.
+impl DataDeviceHandler for State {
+    fn enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlDataDevice,
+        _: f64,
+        _: f64,
+        _: &WlSurface,
+    ) {
+    }
+
+    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {}
+    fn motion(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice, _: f64, _: f64) {}
+    fn selection(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {}
+    fn drop_performed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {}
+}
+
+impl DataOfferHandler for State {
+    fn source_actions(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &mut DragOffer,
+        _: DndAction,
+    ) {
+    }
+
+    fn selected_action(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &mut DragOffer,
+        _: DndAction,
+    ) {
+    }
+}
+
 /// How far a turn of the wheel or two fingers scroll, in logical pixels.
 fn scrolled(axis: &AxisScroll) -> f64 {
     // Wheels count steps, fine ones in parts of 120. Fingers move the text itself.
@@ -905,7 +1201,7 @@ impl KeyboardHandler for State {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &WlKeyboard,
+        keyboard: &WlKeyboard,
         _: u32,
         event: KeyEvent,
     ) {
@@ -915,6 +1211,11 @@ impl KeyboardHandler for State {
         // Modifiers don't stop another key from repeating.
         if !event.keysym.is_modifier_key() {
             let keys = meaning(event.keysym, event.utf8.as_deref(), event.raw_code, typing.mods);
+            if keys == [Key::Paste] {
+                typing.repeat.stop();
+                self.ask_for_paste(keyboard);
+                return;
+            }
             typing.repeat.press(event.raw_code, &keys, Instant::now());
             self.events.extend(keys.into_iter().map(Event::Key));
         }
@@ -1012,6 +1313,11 @@ impl SeatHandler for State {
             }
         } else if capability == Capability::Keyboard {
             self.listen(handle, seat);
+        } else if capability == Capability::Touch {
+            match self.seats.get_touch(handle, &seat) {
+                Ok(touch) => self.touchscreens.push((seat, touch)),
+                Err(error) => eprintln!("sidekick: no touchscreen: {error}"),
+            }
         }
     }
 
@@ -1027,6 +1333,8 @@ impl SeatHandler for State {
             self.leave();
         } else if capability == Capability::Keyboard {
             self.stop_listening(&seat);
+        } else if capability == Capability::Touch {
+            self.no_more_touch(&seat);
         }
     }
 
@@ -1034,6 +1342,7 @@ impl SeatHandler for State {
         self.pointers.retain(|(owner, _)| *owner != seat);
         self.leave();
         self.stop_listening(&seat);
+        self.no_more_touch(&seat);
     }
 }
 
@@ -1078,7 +1387,7 @@ macro_rules! quiet {
         }
     )*};
 }
-quiet!(WpFractionalScaleManagerV1, WpViewporter, WpViewport);
+quiet!(WpFractionalScaleManagerV1, WpViewporter, WpViewport, ZwpTextInputManagerV3);
 
 /// Comes back when the compositor has read what the catcher last asked for.
 enum Heard {

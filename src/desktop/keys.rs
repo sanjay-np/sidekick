@@ -10,6 +10,9 @@ use super::Key;
 
 /// The key that says "u" on a QWERTY keyboard, as the kernel numbers it.
 const KEY_U: u32 = 22;
+const KEY_V: u32 = 47;
+/// Most characters of a pasted text: more than a question may have.
+const MAX_PASTED: usize = 20_000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Mods {
@@ -47,19 +50,43 @@ pub fn meaning(sym: Keysym, text: Option<&str>, code: u32, mods: Mods) -> Vec<Ke
         Keysym::End | Keysym::KP_End => Key::End,
         Keysym::Page_Up | Keysym::KP_Page_Up => Key::PageUp,
         Keysym::Page_Down | Keysym::KP_Page_Down => Key::PageDown,
-        // In a layout without Latin letters the key counts by its place.
-        _ if mods.ctrl && !mods.shift && is_u(sym, code) => Key::ClearAll,
+        Keysym::Insert | Keysym::KP_Insert if mods.shift && !mods.ctrl => Key::Paste,
+        Keysym::XF86_Paste => Key::Paste,
+        _ if mods.ctrl && !mods.shift && is_letter(sym, code, 'u', KEY_U) => Key::ClearAll,
+        // With Shift too, as in terminals.
+        _ if mods.ctrl && is_letter(sym, code, 'v', KEY_V) => Key::Paste,
         _ if mods.ctrl => return Vec::new(),
         _ => return text.chars().filter(|c| !c.is_control()).map(Key::Char).collect(),
     };
     vec![named]
 }
 
-fn is_u(sym: Keysym, code: u32) -> bool {
+/// In a layout without Latin letters the key counts by its place.
+fn is_letter(sym: Keysym, code: u32, letter: char, place: u32) -> bool {
     match sym.key_char() {
-        Some(letter) if letter.is_ascii() => letter.eq_ignore_ascii_case(&'u'),
-        _ => code == KEY_U,
+        Some(typed) if typed.is_ascii() => typed.eq_ignore_ascii_case(&letter),
+        _ => code == place,
     }
+}
+
+/// The text of the clipboard, as if it were typed. Its line breaks never send it.
+pub fn pasted(bytes: &[u8]) -> Vec<Key> {
+    let text = String::from_utf8_lossy(bytes).replace("\r\n", "\n");
+    // A copied line often brings its end along.
+    typed(text.trim_end_matches(['\n', '\r', '\0']))
+}
+
+/// A whole text at once.
+pub fn typed(text: &str) -> Vec<Key> {
+    text.chars()
+        .filter_map(|c| match c {
+            '\n' | '\r' => Some(Key::NewLine),
+            '\t' => Some(Key::Char(' ')),
+            _ if c.is_control() => None,
+            _ => Some(Key::Char(c)),
+        })
+        .take(MAX_PASTED)
+        .collect()
 }
 
 /// Dead keys and the Compose key. The Wayland toolkit brings its own.
@@ -251,6 +278,33 @@ mod tests {
         // On Dvorak the letter counts, not the place.
         assert_eq!(at(Keysym::g, KEY_U), []);
         assert_eq!(at(Keysym::u, 33), [Key::ClearAll]);
+    }
+
+    #[test]
+    fn pasting_has_its_usual_keys() {
+        let shift = Mods { shift: true, ..CTRL };
+        for (sym, mods) in [
+            (Keysym::v, CTRL),
+            (Keysym::V, shift),
+            (Keysym::Insert, SHIFT),
+            (Keysym::XF86_Paste, NONE),
+        ] {
+            assert_eq!(press(sym, mods), [Key::Paste], "{sym:?} {mods:?}");
+        }
+        assert_eq!(meaning(Keysym::from_char('व'), Some(""), KEY_V, CTRL), [Key::Paste]);
+        assert_eq!(press(Keysym::Insert, NONE), []);
+        assert_eq!(press(Keysym::v, NONE), [Key::Char('v')]);
+    }
+
+    #[test]
+    fn a_pasted_text_is_typed_but_never_sent() {
+        let typed = |text: &str| pasted(text.as_bytes());
+        let (a, b, line) = (Key::Char('a'), Key::Char('b'), Key::NewLine);
+        assert_eq!(typed("a\r\nb\n"), [a, line, b]);
+        assert_eq!(typed("\u{1b}a\tb\0"), [a, Key::Char(' '), b]);
+        assert_eq!(pasted(b"a\xff"), [a, Key::Char('\u{fffd}')]);
+        assert_eq!(typed("\n"), []);
+        assert_eq!(typed(&"a".repeat(MAX_PASTED + 5)).len(), MAX_PASTED);
     }
 
     fn compose() -> Compose {

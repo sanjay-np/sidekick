@@ -507,7 +507,7 @@ def around_run():
         items = app.open_menu()
         shot = rig.shot()
         save("m-menu", shot)
-        assert set(items) == {"hide", "quiet", "smaller", "larger", "quit"}, f"items {list(items)}"
+        assert set(items) == {"hide", "quiet", "smaller", "larger", "settings", "quit"}, f"items {list(items)}"
         for name, box in items.items():
             assert seen_in(box, shot, rig.empty) > 0.9, f"{name} at {box} is not drawn"
         rig.click(*middle(items["larger"]))
@@ -515,6 +515,24 @@ def around_run():
         assert not app.log.since(mark, event="menu", open=False), "the menu closed on a size button"
         rig.click(*middle(items["smaller"]))
         until(lambda: app.log.since(mark, event="height")[-1]["height"] == 160 or None, 5, "her to shrink")
+        # Her settings are a second page of the same menu.
+        page = app.mark()
+        rig.click(*middle(items["settings"]))
+        settings = app.wait(3, "her settings", page, event="menu", open=True)["items"]
+        assert {"activity", "attention", "back"} <= set(settings) and "quit" not in settings, f"settings {list(settings)}"
+        time.sleep(0.3)
+        shot = rig.shot()
+        save("m-settings", shot)
+        for name, box in settings.items():
+            assert seen_in(box, shot, rig.empty) > 0.9, f"{name} at {box} is not drawn"
+        for _ in range(2):  # off and on again
+            tuned = app.mark()
+            rig.click(*middle(settings["attention"]))
+            app.wait(3, "the setting to change", tuned, event="setting", name="attention")
+        page = app.mark()
+        rig.click(*middle(settings["back"]))
+        assert set(app.wait(3, "the first page", page, event="menu", open=True)["items"]) == set(items)
+        assert not app.log.since(mark, event="menu", open=False), "the menu closed on a setting"
         rig.move(5, 5)
         time.sleep(0.7)
         assert not app.log.since(mark, event="menu", open=False), "the menu closed at once"
@@ -527,7 +545,7 @@ def around_run():
         rest = changed(shot, rig.empty)
         rest[max(0, y - 8):y + h + 8, max(0, x - 8):x + w + 8] = False
         assert not rest.any(), f"{int(rest.sum())} pixels of the menu are left at {bounds(rest)}, her box {s['box']}"
-        return f"items {list(items)}, grows and shrinks, closes when left alone"
+        return f"items {list(items)}, grows and shrinks, has a page of settings, closes when left alone"
 
     def n():
         app.rest()
@@ -685,6 +703,64 @@ def touch_run():
     check("x", "leans into a hand on her head", x)
     check("x2", "is dizzy when shaken", x2)
     check("x3", "good and bad news", x3)
+    app.stop()
+
+
+def finger_run():
+    """A finger on the screen. Only KWin lets a test pretend one."""
+    if not hasattr(rig.pointer, "finger"):
+        return check("y", "a touchscreen", lambda: (_ for _ in ()).throw(Skip("this desktop has no pretended touchscreen")))
+    finger = rig.pointer.finger
+    app = App("--still")
+
+    def y():
+        app.start_line()
+        x, top, w, h = app.rest()["head"]
+        x, top = x + w / 2, top + h / 2
+        mark, wmark = app.mark(), len(rig.window.read())
+        finger(x, top)
+        time.sleep(0.08)
+        finger()
+        app.state("happy", 2, mark)
+        app.rest()
+        mark = app.mark()
+        finger(x, top)
+        items = app.wait(2, "the menu to open", mark, event="menu", open=True)["items"]
+        time.sleep(0.2)
+        finger()
+        time.sleep(2)
+        assert not app.log.since(mark, event="menu", open=False), "the menu closed when the finger was lifted"
+        save("y-menu", rig.shot())
+        finger(*middle(items["larger"]))
+        finger()
+        app.wait(3, "her to grow", mark, event="height")
+        finger(*middle(items["smaller"]))
+        finger()
+        time.sleep(0.3)
+        x, top, w, h = app.last()["head"]
+        finger(x + w / 2, top + h / 2)
+        finger()
+        app.wait(3, "a tap on her to close the menu", mark, event="menu", open=False)
+        assert not rig.presses(wmark), f"the window below got {rig.presses(wmark)}"
+        return "a tap pets her, holding still opens the menu, which stays, and its items can be tapped"
+
+    def y2():
+        x, top, w, h = app.rest()["head"]
+        x, top, mark = x + w / 2, top + h / 2, app.mark()
+        finger(x, top)
+        for i in range(1, 16):
+            finger(x + 12 * i, top - 14 * i)
+            time.sleep(0.03)
+        app.state("held", 2, mark)
+        time.sleep(0.4)
+        finger()
+        app.state("land", 6, mark)
+        moved = app.rest()["x"] - x
+        assert moved > 60, f"she moved only {moved:.0f}"
+        return f"{app.states(mark)}, carried {moved:.0f} pixels"
+
+    check("y", "taps, and a menu by holding still", y)
+    check("y2", "carried with a finger", y2)
     app.stop()
 
 
@@ -1198,6 +1274,60 @@ def chat_run():
         closed(mark)
         return "a hand at her chin until the answer came"
 
+    def v10():
+        text = "copied नमस्ते 🙂\r\nsecond line"
+        (OUT / "copy.txt").write_text(text + "\n", newline="")
+        rig.click(400, 300)
+        time.sleep(0.4)
+        press(("ctrl", "c"))
+        time.sleep(0.3)
+        opened()
+        press("a", ("ctrl", "v"))
+        time.sleep(0.6)
+        press("b")
+        sent("a" + text.replace("\r", "") + "b")
+        press(("shift", "insert"))
+        time.sleep(0.6)
+        sent(text.replace("\r", ""))
+        mark = app.mark()
+        tell("chat")
+        closed(mark)
+        return "text of another window, with its line break, typed where the cursor is and not sent"
+
+    def v11():
+        if not hasattr(rig.pointer, "composer"):
+            raise Skip("this desktop has no pretended input method")
+        method = rig.pointer.composer()
+        assert not method.is_active(), "an input method is wanted before the chat is open"
+        before = opened()
+        until(lambda: method.is_active() or None, 2, "her to ask for the input method")
+        press("a", "b", "left")
+        look = lambda: rig.shot()[tuple(slice(round(a), round(a + b)) for a, b in (before["box"][1::2], before["box"][::2]))]
+        time.sleep(0.4)
+        plain = look()
+        method.compose("にほ")
+        time.sleep(0.4)
+        crop("v11-composing", rig.shot(), before["box"])
+        assert changed(look(), plain).mean() > 0.001, "what is being composed isn't shown"
+        method.compose("にほん")
+        method.compose("", "日本")
+        time.sleep(0.4)
+        method.compose("x")
+        method.compose("")
+        sent("a日本b")
+        mark = app.mark()
+        method.compose("unsent")
+        tell("chat")
+        closed(mark)
+        until(lambda: not method.is_active() or None, 2, "her to let the input method go")
+        opened()
+        press("k")
+        sent("k")
+        mark = app.mark()
+        tell("chat")
+        closed(mark)
+        return "shows what is being composed, types what is finished, forgets what is not"
+
     def v8():
         """What the open box costs while nothing happens."""
         opened()
@@ -1208,7 +1338,7 @@ def chat_run():
         wrong = app.err.read_text()
         assert wrong == "", wrong[-300:]
         text = app.log.path.read_text()
-        assert not any(q in text for q in ("hello", "draft", "kept", "no model behind")), "the log tells what was said"
+        assert not any(q in text for q in ("hello", "draft", "kept", "no model behind", "copied", "日本", "unsent")), "the log tells what was said"
         return cost
 
     if check("v", "the chat opens, asks and answers", v):
@@ -1219,6 +1349,8 @@ def chat_run():
         check("v6", "an answer after it was closed", v6)
         check("v7", "its buttons, and a double click", v7)
         check("v9", "thinks while an answer is on its way", v9)
+        check("v10", "pasting", v10)
+        check("v11", "an input method", v11)
         check("v8", "what it costs", v8)
     if app:
         app.stop()
@@ -1393,7 +1525,7 @@ if check("0", "the rig itself", rig.self_check):
             return "shown, and it reserves its space"
         check("h", "a panel", smoke_panel)
     else:
-        for run in (main_run, around_run, idle_run, touch_run, music_run, dance_run, alone_run, nap_run, panel_run, chat_run, voice_run):
+        for run in (main_run, around_run, idle_run, touch_run, finger_run, music_run, dance_run, alone_run, nap_run, panel_run, chat_run, voice_run):
             if os.environ.get("ONLY") in (None, "", run.__name__):
                 run()
 rig.proc.terminate()

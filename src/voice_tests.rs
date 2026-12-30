@@ -202,13 +202,15 @@ fn without_an_installation_she_says_what_to_do() {
 
 #[test]
 fn settings_have_limits() {
-    let good = |name, pitch| VoiceSettings { name, pitch }.check().is_ok();
+    let good = |name, pitch| VoiceSettings { name, pitch, language: "en" }.check().is_ok();
     assert!(good(1, 0.0) && good(5, -6.0) && good(3, 6.0));
     assert!(!good(0, 0.0) && !good(6, 0.0) && !good(1, 6.1) && !good(1, f64::NAN));
     let args = |args: &[&str]| {
         worker_settings(&args.iter().map(ToString::to_string).collect::<Vec<_>>()).ok()
     };
-    assert_eq!(args(&[]), Some(VoiceSettings { name: 1, pitch: 0.0 }));
-    assert_eq!(args(&["4", "1.5"]), Some(VoiceSettings { name: 4, pitch: 1.5 }));
+    assert_eq!(args(&[]), Some(VoiceSettings { name: 1, pitch: 0.0, language: "en" }));
+    let nepali = VoiceSettings { name: 4, pitch: 1.5, language: "ne" };
+    assert_eq!(args(&["4", "1.5", "ne"]), Some(nepali));
+    assert_eq!(args(&["4", "1.5", "xx"]), None);
     assert_eq!(args(&["x"]), None);
 }

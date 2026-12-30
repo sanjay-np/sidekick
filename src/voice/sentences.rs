@@ -66,7 +66,7 @@ fn stop(text: &[char]) -> Option<usize> {
         match c {
             '\n' => return Some(at),
             // Nothing else ends with these, and often no space follows.
-            '।' | '॥' | '。' | '！' | '？' => return Some(skip(at, &closes)),
+            '।' | '॥' | '。' | '！' | '？' | '؟' => return Some(skip(at, &closes)),
             '.' | '!' | '?' | '…' => {
                 let marks = skip(at, &|c| matches!(c, '.' | '!' | '?' | '…'));
                 at = skip(marks, &closes);
@@ -329,6 +329,7 @@ mod tests {
 
     #[test]
     fn dandas_end_sentences() {
+        assert_eq!(split("كيف حالك؟ أنا بخير."), ["كيف حالك؟", "أنا بخير."]);
         assert_eq!(split("म ठीक छु। तिमी? राम्रो॥अनि"), ["म ठीक छु।", "तिमी?", "राम्रो॥", "अनि"]);
         // The joiner is a part of the word here.
         assert_eq!(split("गर्\u{200d}यो"), ["गर्\u{200d}यो"]);

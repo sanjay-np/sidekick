@@ -2,9 +2,11 @@
 
 mod keymap;
 mod keys;
+mod touch;
 mod wayland;
 mod x11;
 
+use std::fs::File;
 use std::io::Read;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
@@ -63,6 +65,9 @@ pub enum Event {
     Back,
     /// Only between `type_here(true)` and `type_here(false)`.
     Key(Key),
+    /// What an input method has not finished changed: see `Desktop::unfinished`. Finished text comes
+    /// as `Key`s.
+    Unfinished,
     /// The wheel turned over her or what is around her, in logical pixels: down is positive.
     Scroll {
         by: f64,
@@ -95,6 +100,8 @@ pub enum Key {
     PageUp,
     PageDown,
     ClearAll,
+    /// The backends turn it into the text of the clipboard.
+    Paste,
 }
 
 /// Logical pixels for one step of the wheel: three lines of text.
@@ -103,8 +110,9 @@ const WHEEL_STEP: f64 = 45.0;
 impl Event {
     /// Did the user do this with her, and not with the desktop?
     fn is_input(&self) -> bool {
-        use Event::{Down, Key, Move, Scroll, Up};
+        use Event::{Down, Key, Move, Scroll, Unfinished, Up};
         matches!(self, Down { .. } | Move { .. } | Up { .. } | Key(_) | Scroll { .. })
+            || matches!(self, Unfinished)
     }
 }
 
@@ -182,6 +190,12 @@ pub trait Desktop {
     /// Take the keyboard, or give it back. She takes it only while her chat is open. `true` once
     /// more takes it again after `Unfocused`, as a click on her does by itself.
     fn type_here(&mut self, on: bool) -> Result<()>;
+    /// Text that an input method such as fcitx is still composing, and where the caret is in it.
+    fn unfinished(&self) -> (&str, usize) {
+        ("", 0)
+    }
+    /// Where the caret is, left, top and height, so that an input method can show its list there.
+    fn caret_at(&mut self, _place: (f64, f64, f64)) {}
 }
 
 /// What the user asked for with --backend.
@@ -279,6 +293,39 @@ pub fn open(request: Request, watch: Watch) -> Result<(Backend, Box<dyn Desktop>
 pub struct Watch {
     signals: UnixStream,
     idle: Idle,
+    /// Text on its way from another program's clipboard.
+    paste: Option<Paste>,
+}
+
+/// Most bytes she takes from the clipboard, and how long the other program may take.
+const MAX_PASTE: usize = 64 << 10;
+const PASTE_WAIT: Duration = Duration::from_secs(2);
+
+struct Paste {
+    pipe: File,
+    bytes: Vec<u8>,
+    until: Instant,
+}
+
+impl Paste {
+    /// Reads what is there. `true` once that is all, or has to be.
+    fn read(&mut self) -> bool {
+        let mut part = [0; 4096];
+        loop {
+            match self.pipe.read(&mut part) {
+                Ok(0) => return true,
+                Ok(count) => self.bytes.extend_from_slice(&part[..count]),
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    return Instant::now() >= self.until;
+                }
+                Err(_) => return true,
+            }
+            if self.bytes.len() >= MAX_PASTE {
+                return true;
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -291,7 +338,19 @@ impl Watch {
     /// `signals` becomes readable when a signal arrives.
     pub fn new(signals: UnixStream, idle: Idle) -> Result<Watch> {
         signals.set_nonblocking(true)?;
-        Ok(Watch { signals, idle })
+        Ok(Watch { signals, idle, paste: None })
+    }
+
+    /// Types what comes out of `pipe`, once it is all there.
+    fn paste(&mut self, pipe: File) -> Result<()> {
+        rustix::fs::fcntl_setfl(&pipe, rustix::fs::OFlags::NONBLOCK)?;
+        self.paste = Some(Paste { pipe, bytes: Vec::new(), until: Instant::now() + PASTE_WAIT });
+        Ok(())
+    }
+
+    /// She is no longer typed to.
+    fn forget_paste(&mut self) {
+        self.paste = None;
     }
 
     /// Sleeps until the display connection has data, a signal arrives, the user leaves or comes
@@ -303,6 +362,7 @@ impl Watch {
         events: &mut Vec<Event>,
     ) -> Result<Woken> {
         let until = self.idle.due().map_or(deadline, |due| due.min(deadline));
+        let until = self.paste.as_ref().map_or(until, |paste| paste.until.min(until));
         let time = until.saturating_duration_since(Instant::now());
         let time = Timespec { tv_sec: time.as_secs() as i64, tv_nsec: time.subsec_nanos().into() };
         let mut fds = vec![
@@ -310,6 +370,8 @@ impl Watch {
             PollFd::from_borrowed_fd(self.signals.as_fd(), PollFlags::IN),
         ];
         fds.extend(self.idle.fd().map(|fd| PollFd::from_borrowed_fd(fd, PollFlags::IN)));
+        let paste = self.paste.as_ref().map(|paste| paste.pipe.as_fd());
+        fds.extend(paste.map(|pipe| PollFd::from_borrowed_fd(pipe, PollFlags::IN)));
         match poll(&mut fds, Some(&time)) {
             Ok(_) => {}
             Err(rustix::io::Errno::INTR) => return Ok(Woken::default()),
@@ -320,7 +382,11 @@ impl Watch {
         if ready[1] {
             while matches!((&self.signals).read(&mut [0; 64]), Ok(count) if count > 0) {}
         }
-        events.extend(self.idle.update(ready.get(2) == Some(&true)));
+        let idle = self.idle.fd().is_some() && ready[2];
+        events.extend(self.idle.update(idle));
+        if let Some(paste) = self.paste.take_if(Paste::read) {
+            events.extend(keys::pasted(&paste.bytes).into_iter().map(Event::Key));
+        }
         Ok(Woken { display: ready[0], signal: ready[1] })
     }
 
@@ -337,6 +403,29 @@ impl Watch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pastes_what_comes_out_of_a_pipe() {
+        let (signals, _signals) = UnixStream::pair().unwrap();
+        let (display, _display) = UnixStream::pair().unwrap();
+        let mut watch = Watch::new(signals, Idle::new(Duration::from_secs(600))).unwrap();
+        let (pipe, mut writer) = std::io::pipe().unwrap();
+        watch.paste(std::os::fd::OwnedFd::from(pipe).into()).unwrap();
+        let mut events = Vec::new();
+        let mut sleep = |events: &mut Vec<Event>, ms| {
+            let until = Instant::now() + Duration::from_millis(ms);
+            watch.sleep(display.as_fd(), until, events).unwrap();
+        };
+        std::io::Write::write_all(&mut writer, "né".as_bytes()).unwrap();
+        sleep(&mut events, 1000);
+        sleep(&mut events, 1);
+        assert_eq!(events, [], "more may come");
+        std::io::Write::write_all(&mut writer, b"\nx").unwrap();
+        drop(writer);
+        sleep(&mut events, 1000);
+        let typed = [Key::Char('n'), Key::Char('é'), Key::NewLine, Key::Char('x')];
+        assert_eq!(events, typed.map(Event::Key));
+    }
 
     fn never() -> bool {
         panic!("X11 must not be asked")

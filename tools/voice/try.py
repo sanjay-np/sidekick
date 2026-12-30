@@ -1,5 +1,5 @@
 """The inside of try.sh: talks to `/sidekick --voice-worker` and checks what comes of it."""
-import json, os, queue, re, signal, subprocess, sys, threading, time, wave
+import difflib, json, os, queue, re, signal, subprocess, sys, threading, time, unicodedata, wave
 
 OUT = os.environ["STAND_INS"]
 LONG = "--long" in sys.argv
@@ -311,4 +311,34 @@ def main():
     sys.exit(failed > 0)
 
 
+
+def other(code):
+    """She says a sentence in this language, and has to hear nearly the same letters."""
+    sentence = {"ne": "नमस्ते, आज मौसम कस्तो छ?", "hi": "क्या आप मुझे बता सकते हैं कि आज शहर में मौसम कैसा है?",
+                "es": "¿Qué tiempo hace hoy en la montaña?", "de": "Wie wird das Wetter morgen in den Bergen?"}[code]
+    # Letters and their marks: no spaces, no punctuation.
+    letters = lambda text: [one for one in text.lower() if unicodedata.category(one)[0] in "LM"]
+    for name in ("log", "stderr"):
+        open(f"{OUT}/{name}", "w").close()
+    helper = Helper("2", "2", code)
+    print(f"say to first sound: {say(helper, sentence):.2f} s with loading the model")
+    save(f"language-{code}")
+    spoken = to_microphone()
+    fresh()
+    helper.do("listen")
+    helper.wait("listening")
+    helper.wait("thinking")
+    heard, news = helper.wait("heard")
+    end = notes("mic-said")[0][0]
+    alike = difflib.SequenceMatcher(None, letters(sentence), letters(news["text"])).ratio()
+    print(f"end of speech to heard: {heard - end:.2f} s with loading the model, for {spoken:.1f} s of speech")
+    print(f"memory: with both models {helper.memory()}")
+    check(alike > 0.75, f"{alike:.0%} alike: {sentence!r} was heard as {news['text']!r}")
+    helper.process.stdin.close()
+    print("all good" if not failed else f"{failed} BAD")
+    sys.exit(failed > 0)
+
+
+if "--language" in sys.argv:
+    other(sys.argv[sys.argv.index("--language") + 1])
 main()

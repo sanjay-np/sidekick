@@ -96,6 +96,8 @@ pub enum Event {
     Back,
     /// Only between `type_here(true)` and `type_here(false)`.
     Key(Key),
+    /// An input method shows other unfinished text: see `unfinished`.
+    Unfinished,
     /// The wheel turned over her or what is around her, in logical pixels: down is positive.
     Scroll { by: f64 },
     /// The keyboard went to another window.
@@ -107,6 +109,8 @@ pub enum Event {
 pub enum Key {
     Char(char), Enter, NewLine, Escape, Backspace, BackWord, Delete, DeleteWord,
     Left, Right, WordLeft, WordRight, Up, Down, Home, End, PageUp, PageDown, ClearAll,
+    /// Only inside a backend: what is pasted arrives as `Char`s and `NewLine`s.
+    Paste,
 }
 
 /// One picture, premultiplied, 4 bytes a pixel in B, G, R, A order, in device pixels.
@@ -122,6 +126,10 @@ pub trait Desktop {
     fn nap_after(&mut self, limit: std::time::Duration);
     /// Take the keyboard, or give it back. She takes it only while her chat is open.
     fn type_here(&mut self, on: bool) -> anyhow::Result<()>;
+    /// What an input method is composing, and where the caret is in it, in bytes.
+    fn unfinished(&self) -> (&str, usize);
+    /// Where the caret is on the screen (x, y, height), for the input method's window.
+    fn caret_at(&mut self, caret: (f64, f64, f64));
 }
 ```
 
@@ -129,6 +137,16 @@ Keys follow the user's layout, with dead keys and Compose. They repeat as the de
 Shift+Enter and Ctrl+Enter are `NewLine`; Ctrl+Backspace is `BackWord`; Ctrl+U is `ClearAll`; Ctrl or Alt with
 other letters gives nothing. Without `type_here` no key ever reaches the app. A click in another window takes the
 keyboard away: `Unfocused`. A click on her chat takes it back.
+
+**Pasting:** Ctrl+V, Ctrl+Shift+V, Shift+Insert or a paste key. Only text, at most 64 KiB and 20,000 letters, and it has
+to arrive within 2 seconds. The clipboard is read at no other time.
+
+**Touch:** the first finger is the pointer (`touch.rs`). A tap is a left click; moving more than 10 pixels drags; half a second
+without moving is a right click. X11 servers turn touches into clicks by themselves, without the hold.
+
+**Input methods:** text-input-v3 on Wayland, only between `type_here(true)` and `type_here(false)`. Unfinished text is drawn
+underlined at the caret and isn't part of the question until it is finished. X11 has none: the libraries for XIM can
+bring her down with a bad message.
 
 The backend is chosen by what the running system offers, never by the desktop's name.
 
@@ -201,7 +219,15 @@ A right click on her opens it, another one closes it, as does choosing (except t
 clicking her, or 1.5 seconds with the pointer off everything drawn. She stands still meanwhile and no
 bubble is shown.
 
-Items: hide, quiet (or end it), smaller, larger, quit.
+Items: talk (with the chat on), hide, quiet (or end it), smaller, larger, settings, quit.
+
+`settings` turns to a second page: `activity`, `music` (if the character can listen), `attention`, `aloud` (with the voice on),
+`back`. A click there goes to the next value, which counts at once, and the menu stays open.
+Both pages are equally wide and end at the same height, so the pointer stays on the menu.
+
+What is chosen is kept in `$XDG_STATE_HOME/sidekick`, one file for each setting (`height`, `activity`, `music`, `attention`,
+`voice_replies`), with what the config said then. Once the config says something else, that counts. The config file is
+never written.
 
 ## Music
 
@@ -313,7 +339,7 @@ She talks through the user's own OpenCode 2 server on this computer.
 
 ## Voice (`src/voice.rs`)
 
-She listens and speaks on this computer alone, through a helper process: `sidekick --voice-worker NAME PITCH`. The line
+She listens and speaks on this computer alone, through a helper process: `sidekick --voice-worker NAME PITCH LANGUAGE`. The line
 protocol and the measurements are in [VOICE-PLAN.md](VOICE-PLAN.md).
 
 - **The microphone is open only while the box shows it.** `pw-record` (or `parec`) runs from `listen` until the pause after
@@ -325,7 +351,10 @@ protocol and the measurements are in [VOICE-PLAN.md](VOICE-PLAN.md).
 - The library is opened at run time from `$XDG_DATA_HOME/sidekick/voice`: she builds and runs without it. Its structs are
   written by hand in `sherpa.rs`; `tools/voice/layout.c` prints the sizes a unit test compares them with. Another version
   of the library needs both checked again.
-- `sidekick voice install` takes only files whose SHA-256 is built in.
+- `sidekick voice install` takes only files whose SHA-256 is built in. It fetches the listening model for `voice_language`:
+  one for English, one for all others (`listen`, `listen-all`). What is there already is kept.
+- The model for the others can't be told the language. If the letters don't fit it, she hears the same sound again
+  (`letters.rs`).
 - The helper starts when it is needed and ends after two quiet minutes.
 - Beginning to talk stops an answer that is still coming, and her voice. Text heard while she is busy goes into the line.
 - Answers are read aloud only while the box is open, for `voice_replies`: spoken questions, all, or none.
@@ -353,6 +382,7 @@ waves, or just waves if she had been asleep. Not with `--still`, nor with `night
 {"event":"menu","t":30.0,"open":true,"items":{"hide":[700,800,200,30],"quiet":[700,830,200,30]}}
 {"event":"menu","t":33.0,"open":false}
 {"event":"height","t":31.0,"height":180}
+{"event":"setting","t":32.0,"name":"music"}
 {"event":"chat","t":40.0,"open":true,"turn":"thinking","ear":"off","speaking":false,"box":[640,700,348,130],"spots":{"new":[850,706,80,24],"close":[950,706,24,24]}}
 {"event":"chat","t":49.0,"open":false}
 ```
@@ -360,7 +390,7 @@ waves, or just waves if she had been asleep. Not with `--still`, nor with `night
 `state` is written on every state change and at most twice a second while she moves. `x`, `y` is her
 anchor; `box` is the visible part of her and `head` her petting area, both x, y, width, height in the
 same coordinates. States are the clip names plus `thrown`.
-`idle` in the first line is `ext-idle-notify`, `screensaver` or `touch` (time since she was last
+`menu` with `open: true` is written again when the page changes. `idle` in the first line is `ext-idle-notify`, `screensaver` or `touch` (time since she was last
 touched). `chat` is written when the box opens or closes and when `turn` changes, or `ear` (`off`, `opening`, `open`,
 `thinking`) or `speaking`. `turn` is `none`, `thinking`,
 `answering`, `done` or `failed`. Notes with the key `chat` are logged without their text. `input` is written when a button goes `down` or `up`.

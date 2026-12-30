@@ -43,7 +43,9 @@ struct ListenerModel {
     telespeech_ctc: Text,
     sense_voice: Unused<3>,
     moonshine: MoonshineConfig,
-    fire_red_asr_to_kaldi: Unused<38>,
+    fire_red_asr_to_wenet_ctc: Unused<10>,
+    omnilingual: Text,
+    medasr_to_kaldi: Unused<27>,
 }
 
 #[repr(C)]
@@ -279,12 +281,41 @@ impl Sherpa {
         Ok(Pauses { handle, library: self.0 })
     }
 
-    /// `folder` holds the Moonshine model.
+    /// `folder` holds the Moonshine model, which knows English.
     pub fn listener(&self, folder: &Path) -> Result<Listener> {
-        let [encoder, decoder, tokens] =
-            ["encoder_model.ort", "decoder_model_merged.ort", "tokens.txt"]
-                .map(|name| file(&folder.join(name)));
-        let (encoder, decoder, tokens) = (encoder?, decoder?, tokens?);
+        let encoder = file(&folder.join("encoder_model.ort"))?;
+        let decoder = file(&folder.join("decoder_model_merged.ort"))?;
+        let moonshine = MoonshineConfig {
+            preprocessor: null(),
+            encoder: encoder.as_ptr(),
+            uncached_decoder: null(),
+            cached_decoder: null(),
+            merged_decoder: decoder.as_ptr(),
+        };
+        self.listen_with(folder, moonshine, null())
+    }
+
+    /// `folder` holds the Omnilingual model, which knows most languages, and finds out which it is.
+    pub fn listener_to_all(&self, folder: &Path) -> Result<Listener> {
+        let model = file(&folder.join("model.int8.onnx"))?;
+        let moonshine = MoonshineConfig {
+            preprocessor: null(),
+            encoder: null(),
+            uncached_decoder: null(),
+            cached_decoder: null(),
+            merged_decoder: null(),
+        };
+        self.listen_with(folder, moonshine, model.as_ptr())
+    }
+
+    /// One of both models is given, by texts that live until this returns.
+    fn listen_with(
+        &self,
+        folder: &Path,
+        moonshine: MoonshineConfig,
+        omnilingual: Text,
+    ) -> Result<Listener> {
+        let tokens = file(&folder.join("tokens.txt"))?;
         let config = ListenerConfig {
             sample_rate: HEARING_RATE,
             feature_dim: 80,
@@ -299,14 +330,10 @@ impl Sherpa {
                 bpe_vocab: null(),
                 telespeech_ctc: null(),
                 sense_voice: [0; 3],
-                moonshine: MoonshineConfig {
-                    preprocessor: null(),
-                    encoder: encoder.as_ptr(),
-                    uncached_decoder: null(),
-                    cached_decoder: null(),
-                    merged_decoder: decoder.as_ptr(),
-                },
-                fire_red_asr_to_kaldi: [0; 38],
+                moonshine,
+                fire_red_asr_to_wenet_ctc: [0; 10],
+                omnilingual,
+                medasr_to_kaldi: [0; 27],
             },
             lm: [0; 2],
             decoding_method: c"greedy_search".as_ptr(),
@@ -584,7 +611,8 @@ mod tests {
             cached_decoder 24, merged_decoder 32);
         layout!(ListenerModel 520: transducer_to_tdnn 0, tokens 96, num_threads 104, debug 108,
             provider 112, model_type 120, modeling_unit 128, bpe_vocab 136, telespeech_ctc 144,
-            sense_voice 152, moonshine 176, fire_red_asr_to_kaldi 216);
+            sense_voice 152, moonshine 176, fire_red_asr_to_wenet_ctc 216, omnilingual 296,
+            medasr_to_kaldi 304);
         layout!(ListenerConfig 640: sample_rate 0, feature_dim 4, model 8, lm 528,
             decoding_method 544, max_active_paths 552, hotwords_to_ctc_fst 560);
         // 128 in the header: only the beginning is declared here.

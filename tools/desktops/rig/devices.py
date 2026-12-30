@@ -9,7 +9,7 @@ CODES = {"left": 0x110, "right": 0x111, "middle": 0x112}
 # The kernel's numbers of the keys, named as on a US keyboard.
 KEYS = {"esc": 1, "minus": 12, "equal": 13, "backspace": 14, "enter": 28, "ctrl": 29, "quote": 40, "shift": 42, "alt": 56,
         "space": 57, "caps": 58, "num": 69, "scroll": 70, "kp7": 71, "kpenter": 96, "home": 102, "left": 105, "delete": 111,
-        "end": 107, "compose": 127, **{c: first + i for first, row in ((2, "1234567890"), (16, "qwertyuiop"), (30, "asdfghjkl"), (44, "zxcvbnm"))
+        "end": 107, "insert": 110, "compose": 127, **{c: first + i for first, row in ((2, "1234567890"), (16, "qwertyuiop"), (30, "asdfghjkl"), (44, "zxcvbnm"))
                            for i, c in enumerate(row)}}
 
 
@@ -92,7 +92,114 @@ def virtual_keyboard_manager():
     return Manager
 
 
+def input_method_manager():
+    """zwp_input_method_v2, the other end of what input methods do: only what is used below."""
+    from pywayland.protocol_core import Argument, ArgumentType as T, Global, Interface, Proxy
+    from rigproto.wayland import WlSeat
+
+    class Method(Interface):
+        name, version = "zwp_input_method_v2", 1
+
+    class MethodProxy(Proxy):
+        interface = Method
+
+        @Method.request(Argument(T.String))
+        def commit_string(self, text):
+            self._marshal(0, text)
+
+        @Method.request(Argument(T.String), Argument(T.Int), Argument(T.Int))
+        def set_preedit_string(self, text, begin, end):
+            self._marshal(1, text, begin, end)
+
+        @Method.request(Argument(T.Uint), Argument(T.Uint))
+        def delete_surrounding_text(self, before, after):
+            self._marshal(2, before, after)
+
+        @Method.request(Argument(T.Uint))
+        def commit(self, serial):
+            self._marshal(3, serial)
+
+        @Method.event()
+        def activate(self):
+            self._post_event(0)
+
+        @Method.event()
+        def deactivate(self):
+            self._post_event(1)
+
+        @Method.event(Argument(T.String), Argument(T.Uint), Argument(T.Uint))
+        def surrounding_text(self, text, cursor, anchor):
+            self._post_event(2, text, cursor, anchor)
+
+        @Method.event(Argument(T.Uint))
+        def text_change_cause(self, cause):
+            self._post_event(3, cause)
+
+        @Method.event(Argument(T.Uint), Argument(T.Uint))
+        def content_type(self, hint, purpose):
+            self._post_event(4, hint, purpose)
+
+        @Method.event()
+        def done(self):
+            self._post_event(5)
+
+        @Method.event()
+        def unavailable(self):
+            self._post_event(6)
+
+    class Manager(Interface):
+        name, version = "zwp_input_method_manager_v2", 1
+
+    class ManagerProxy(Proxy):
+        interface = Manager
+
+        @Manager.request(Argument(T.Object, interface=WlSeat), Argument(T.NewId, interface=Method))
+        def get_input_method(self, seat):
+            return self._marshal_constructor(0, Method, seat)
+
+    class ManagerGlobal(Global):
+        interface = Manager
+
+    for interface, proxy in ((Method, MethodProxy), (Manager, ManagerProxy)):
+        interface._gen_c()
+        interface.proxy_class = proxy
+    Manager.global_class = ManagerGlobal
+    return Manager
+
+
+class Composer:
+    """A pretended input method: it writes when it is told to."""
+    def __init__(self, wayland):
+        from rigproto.wayland import WlSeat
+        self.display, self.serial, self.active, self.wants = wayland.display, 0, False, False
+        manager = wayland.bind(input_method_manager(), 1)
+        self.method = manager.get_input_method(wayland.bind(WlSeat, 1))
+        self.method.dispatcher["activate"] = lambda _m: setattr(self, "wants", True)
+        self.method.dispatcher["deactivate"] = lambda _m: setattr(self, "wants", False)
+        self.method.dispatcher["done"] = self._done
+        self.display.roundtrip()
+
+    def _done(self, _method):
+        self.serial, self.active = self.serial + 1, self.wants
+
+    def is_active(self):
+        self.display.roundtrip()
+        return self.active
+
+    def compose(self, unfinished="", finished=""):
+        self.display.roundtrip()
+        if finished:
+            self.method.commit_string(finished)
+        size = len(unfinished.encode())
+        self.method.set_preedit_string(unfinished, size, size)
+        self.method.commit(self.serial)
+        self.display.roundtrip()
+
+
 class WlrPointer(Wayland, Keys):
+    def composer(self):
+        return Composer(self)
+
     MODS = {42: 1, 29: 4, 56: 8}
     LOCKS = {58: 2, 69: 16}
     keyboard = None
@@ -175,6 +282,20 @@ class KwinPointer(Wayland, Keys):
     def button(self, name, pressed):
         self.fake.button(CODES[name], int(pressed))
         self.display.roundtrip()
+
+    def finger(self, *place):
+        """Puts a finger there, moves it there, or lifts it without a place."""
+        if not place:
+            self.fake.touch_up(1)
+        elif self.touching:
+            self.fake.touch_motion(1, *place)
+        else:
+            self.fake.touch_down(1, *place)
+        self.touching = bool(place)
+        self.fake.touch_frame()
+        self.display.roundtrip()
+
+    touching = False
 
 
 class XPointer(Keys):

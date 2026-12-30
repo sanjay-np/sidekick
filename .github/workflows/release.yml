@@ -1,0 +1,33 @@
+# A tag such as v0.1.0 makes a draft release with the archive. Nobody sees it until it is published by hand.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: The tag is the version in Cargo.toml
+        run: grep -qxF "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - name: Tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libxkbcommon-dev
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          cargo test --locked
+      - name: Archive
+        run: SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) tools/package.sh
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Sidekick ${GITHUB_REF_NAME#v}" \
+            --generate-notes work/package/sidekick-*.tar.gz work/package/sidekick-*.tar.gz.sha256

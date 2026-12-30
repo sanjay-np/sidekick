@@ -23,8 +23,8 @@ use x11rb::wrapper::ConnectionExt as _;
 use x11rb::{CURRENT_TIME, NONE};
 
 use super::keymap::{self, Keymap};
-use super::keys::{Compose, meaning};
-use super::{Area, Button, Desktop, Event, Sprite, WHEEL_STEP, Watch};
+use super::keys::{Compose, meaning, pasted};
+use super::{Area, Button, Desktop, Event, Key, MAX_PASTE, Sprite, WHEEL_STEP, Watch};
 
 /// Alpha from which a pixel can be clicked, and from which it is drawn at all when nothing
 /// blends windows.
@@ -54,6 +54,8 @@ x11rb::atom_manager! {
         _NET_WM_WINDOW_TYPE_UTILITY,
         _MOTIF_WM_HINTS,
         _NET_WORKAREA,
+        CLIPBOARD,
+        SIDEKICK_PASTE,
         UTF8_STRING,
     }
 }
@@ -691,13 +693,13 @@ impl X11 {
         Ok(())
     }
 
-    fn press_key(&mut self, press: &KeyPressEvent) {
+    fn press_key(&mut self, press: &KeyPressEvent) -> Result<()> {
         let Some(keyboard) = self.keyboard.as_mut().filter(|keyboard| keyboard.focused) else {
-            return;
+            return Ok(());
         };
         let (code, state) = (press.detail, press.state);
         if key_bit(code).is_some_and(|(byte, bit)| keyboard.held[byte] & bit != 0) {
-            return;
+            return Ok(());
         }
         if std::mem::take(&mut keyboard.stale) {
             match Keymap::read(&self.conn) {
@@ -707,13 +709,39 @@ impl X11 {
         }
         let sym = keyboard.map.sym(code, state);
         if sym.is_modifier_key() {
-            return;
+            return Ok(());
         }
         let text = keyboard.compose.feed(sym);
         // The server's numbers start 8 above the kernel's.
         let keys =
             meaning(sym, text.as_deref(), u32::from(code).saturating_sub(8), keymap::mods(state));
+        if keys == [Key::Paste] {
+            let (conn, atoms) = (&self.conn, &self.atoms);
+            // The answer is a SelectionNotify.
+            conn.convert_selection(
+                self.window,
+                atoms.CLIPBOARD,
+                atoms.UTF8_STRING,
+                atoms.SIDEKICK_PASTE,
+                press.time,
+            )?;
+            return Ok(());
+        }
         self.events.extend(keys.into_iter().map(Event::Key));
+        Ok(())
+    }
+
+    /// The text of the clipboard has come. Very long ones come in parts: those are left alone.
+    fn take_paste(&mut self) -> Result<()> {
+        let (property, kind) = (self.atoms.SIDEKICK_PASTE, self.atoms.UTF8_STRING);
+        let most = MAX_PASTE as u32 / 4;
+        let text = self.conn.get_property(true, self.window, property, kind, 0, most)?.reply()?;
+        // One of another kind, or with something left, stays until it is deleted.
+        self.conn.delete_property(self.window, property)?;
+        if text.type_ == kind && self.keyboard.is_some() {
+            self.events.extend(pasted(&text.value).into_iter().map(Event::Key));
+        }
+        Ok(())
     }
 
     fn focus_changed(&mut self, focused: bool, change: &FocusInEvent) {
@@ -739,7 +767,12 @@ impl X11 {
                 let by = if press.detail == 4 { -WHEEL_STEP } else { WHEEL_STEP };
                 self.events.push(Event::Scroll { by });
             }
-            XEvent::KeyPress(press) => self.press_key(&press),
+            XEvent::KeyPress(press) => self.press_key(&press)?,
+            XEvent::SelectionNotify(answer)
+                if answer.requestor == self.window && answer.property != NONE =>
+            {
+                self.take_paste()?;
+            }
             XEvent::KeyRelease(release) => {
                 if let Some(keyboard) = &mut self.keyboard
                     && let Some((byte, bit)) = key_bit(release.detail)

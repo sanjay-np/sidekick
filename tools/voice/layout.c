@@ -32,6 +32,8 @@ int main(void) {
   AT(OfflineModelConfig, sense_voice);
   AT(OfflineModelConfig, moonshine);
   AT(OfflineModelConfig, fire_red_asr);
+  AT(OfflineModelConfig, omnilingual);
+  AT(OfflineModelConfig, medasr);
 
   SIZE(OfflineRecognizerConfig);
   AT(OfflineRecognizerConfig, feat_config);

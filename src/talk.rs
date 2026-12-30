@@ -160,6 +160,8 @@ pub struct Talk {
     /// She has the keyboard.
     pub focused: bool,
     pub draft: Draft,
+    /// What an input method is still composing at the caret, and where the caret is in it.
+    pub unfinished: (String, usize),
     pub question: String,
     /// Her answer, or why there is none.
     pub answer: String,
@@ -186,6 +188,17 @@ impl Talk {
     /// `voice`: she can listen.
     pub fn new(voice: bool) -> Talk {
         Talk { voice, ..Talk::default() }
+    }
+
+    /// The line as it is shown, with what an input method is composing: the text, the caret, and
+    /// where the unfinished part is.
+    pub fn line(&self) -> (String, usize, (usize, usize)) {
+        let (part, inside) = &self.unfinished;
+        let at = self.draft.caret;
+        let mut text = self.draft.text.clone();
+        text.insert_str(at, part);
+        let inside = if part.is_char_boundary(*inside) { *inside } else { part.len() };
+        (text, at + inside, (at, at + part.len()))
     }
 
     /// Is she still busy with the last question?
@@ -359,6 +372,8 @@ impl Talk {
             Key::Home => draft.caret = draft.line().0,
             Key::End => draft.caret = draft.line().1,
             Key::ClearAll => *draft = Draft::default(),
+            // Its text comes as letters.
+            Key::Paste => {}
             Key::Up => return Wish::Lines(-1.0),
             Key::Down => return Wish::Lines(1.0),
             Key::PageUp => return Wish::Pages(-1.0),
@@ -402,6 +417,18 @@ mod tests {
         assert_eq!(keys(&mut talk, &[Key::End, Key::NewLine, Key::Char('x')]), "ello!\nx|");
         assert_eq!(keys(&mut talk, &[Key::Home]), "ello!\n|x");
         assert_eq!(keys(&mut talk, &[Key::ClearAll]), "|");
+    }
+
+    #[test]
+    fn shows_what_is_being_composed_in_its_place() {
+        let mut talk = typed("ab");
+        keys(&mut talk, &[Key::Left]);
+        assert_eq!(talk.line(), ("ab".into(), 1, (1, 1)));
+        talk.unfinished = ("にほ".into(), 3);
+        assert_eq!(talk.line(), ("aにほb".into(), 4, (1, 7)));
+        talk.unfinished.1 = 4;
+        assert_eq!(talk.line().1, 7, "not in the middle of a letter");
+        assert_eq!(talk.draft.text, "ab", "nothing is typed before it is finished");
     }
 
     #[test]

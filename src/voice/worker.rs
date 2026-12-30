@@ -20,8 +20,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail, ensure};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
+use super::letters::{Careful, spoken};
 use super::sherpa::{self, HEARING_RATE, Sherpa, Style};
-use super::{Is, Order, VoiceSettings, setup};
+use super::{Is, Order, VoiceSettings, is_english, setup};
 
 const RATE: usize = HEARING_RATE as usize;
 const WINDOW: usize = sherpa::Pauses::WINDOW;
@@ -104,7 +105,13 @@ impl Brains for Models {
     }
 
     fn listener(&self) -> Result<Box<dyn Listen>> {
-        Ok(Box::new(self.library()?.listener(&self.folder.join("listen"))?))
+        let library = self.library()?;
+        let language = self.settings.language;
+        if is_english(language) {
+            return Ok(Box::new(library.listener(&self.folder.join("listen"))?));
+        }
+        let listener = library.listener_to_all(&self.folder.join("listen-all"))?;
+        Ok(Box::new(Careful { listener, language }))
     }
 
     fn speaker(&self) -> Result<Box<dyn Speak>> {
@@ -112,13 +119,15 @@ impl Brains for Models {
         let voice = VOICES[usize::from(self.settings.name.clamp(1, 5)) - 1];
         // The player raises the pitch by playing faster. So she has to speak slower.
         let speed = 1.0 / raise(self.settings.pitch) as f32;
-        Ok(Box::new(Voiced { speaker, style: Style { voice, speed } }))
+        let language = self.settings.language;
+        Ok(Box::new(Voiced { speaker, style: Style { voice, speed }, language }))
     }
 }
 
 struct Voiced {
     speaker: sherpa::Speaker,
     style: Style,
+    language: &'static str,
 }
 
 impl Pauses for sherpa::Pauses {
@@ -143,20 +152,13 @@ impl Listen for sherpa::Listener {
 
 impl Speak for Voiced {
     fn sound(&mut self, sentence: &str, go_on: &dyn Fn() -> bool) -> Result<(Vec<f32>, u32)> {
-        self.speaker.sound(sentence, language(sentence), self.style, go_on)
+        self.speaker.sound(sentence, spoken(sentence, self.language), self.style, go_on)
     }
 }
 
 /// How much higher so many half tones are.
 fn raise(pitch: f64) -> f64 {
     (pitch / 12.0).exp2()
-}
-
-/// The model doesn't know Nepali, but it reads its letters as Hindi.
-fn language(text: &str) -> &'static str {
-    let hindi = text.chars().filter(|c| matches!(c, '\u{900}'..='\u{97f}')).count();
-    let latin = text.chars().filter(char::is_ascii_alphabetic).count();
-    if hindi > latin { "hi" } else { "en" }
 }
 
 /// The programs for recording and playing: the first one that works.

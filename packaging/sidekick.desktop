@@ -3,6 +3,6 @@ Type=Application
 Name=Sidekick
 Comment=A small companion who lives along the bottom of the screen
 Exec=sidekick
-Icon=face-smile
+Icon=sidekick
 Terminal=false
 Categories=Utility;Amusement;

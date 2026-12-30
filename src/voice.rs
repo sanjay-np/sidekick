@@ -4,6 +4,7 @@
 //! needed, takes its memory with it when it goes, and can crash without her. This side starts it,
 //! passes orders on and tells the main loop what comes back. What is said never goes into a log.
 
+mod letters;
 mod sentences;
 mod setup;
 mod sherpa;
@@ -18,6 +19,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
+use crate::config::{LANGUAGES, language};
 use crate::message::{Heard, Post, Request};
 use sentences::Sentences;
 
@@ -76,6 +78,8 @@ pub struct VoiceSettings {
     pub name: u8,
     /// Higher or lower than that voice is, in half tones.
     pub pitch: f64,
+    /// The language she listens to and speaks, one of `LANGUAGES`.
+    pub language: &'static str,
 }
 
 impl VoiceSettings {
@@ -90,9 +94,9 @@ impl VoiceSettings {
     }
 }
 
-/// Was `sidekick voice install` done?
-pub fn is_installed() -> bool {
-    setup::is_installed()
+/// One model knows English best. Another one knows everything else.
+fn is_english(language: &str) -> bool {
+    language == LANGUAGES[0]
 }
 
 /// Runs `sidekick voice ...`, or the helper. None if the arguments are neither.
@@ -111,11 +115,13 @@ pub fn cli(args: &[String]) -> Option<ExitCode> {
     }
 }
 
-/// `--voice-worker [NAME [PITCH]]`
+/// `--voice-worker [NAME [PITCH [LANGUAGE]]]`
 fn worker_settings(args: &[String]) -> Result<VoiceSettings> {
     let name = args.first().map_or(Ok(1), |text| text.parse()).context("a voice is a number")?;
     let pitch = args.get(1).map_or(Ok(0.0), |text| text.parse()).context("a pitch is a number")?;
-    VoiceSettings { name, pitch }.check()
+    let code = args.get(2).map_or(LANGUAGES[0], String::as_str);
+    let language = language(code).context("this language is not known")?;
+    VoiceSettings { name, pitch, language }.check()
 }
 
 /// What reaches her side of the line.
@@ -140,11 +146,16 @@ pub struct Voice {
 
 impl Voice {
     pub fn new(post: Post, settings: VoiceSettings) -> Result<Voice> {
-        let VoiceSettings { name, pitch } = settings.check()?;
+        let VoiceSettings { name, pitch, language } = settings.check()?;
         // This very program, also if its file was replaced since she started.
         let mut command: Vec<OsString> = vec!["/proc/self/exe".into(), WORKER.into()];
-        command.extend([name.to_string().into(), pitch.to_string().into()]);
-        Voice::at(command, post, REST, is_installed)
+        command.extend([name.to_string().into(), pitch.to_string().into(), language.into()]);
+        let installed = if is_english(language) {
+            || setup::is_installed(true)
+        } else {
+            || setup::is_installed(false)
+        };
+        Voice::at(command, post, REST, installed)
     }
 
     fn at(

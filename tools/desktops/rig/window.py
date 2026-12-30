@@ -1,5 +1,5 @@
 """The window below her: a fixed pattern that writes every press, motion while pressed and release, and every key."""
-import json, sys
+import json, os, sys
 import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk, Gdk
@@ -37,7 +37,16 @@ area.connect("size-allocate", lambda _w, a: log.write(json.dumps({"kind": "size"
 window.add(area)
 window.connect("destroy", Gtk.main_quit)
 # The tests type nothing private.
-window.connect("key-press-event", lambda _w, e: log.write(json.dumps({"kind": "key", "sym": Gdk.keyval_name(e.keyval)}) + "\n"))
+def key(_widget, e):
+    # Ctrl+C puts what is in the file "copy" beside the log into the clipboard.
+    source = os.path.join(os.path.dirname(sys.argv[1]), "copy.txt")
+    if e.keyval == Gdk.KEY_c and e.state & Gdk.ModifierType.CONTROL_MASK and os.path.exists(source):
+        with open(source, newline="") as f:
+            Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(f.read(), -1)
+    log.write(json.dumps({"kind": "key", "sym": Gdk.keyval_name(e.keyval)}) + "\n")
+
+
+window.connect("key-press-event", key)
 window.maximize()
 window.show_all()
 Gtk.main()

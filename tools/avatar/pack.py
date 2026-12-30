@@ -8,9 +8,10 @@ from pathlib import Path
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[2]
-CLIPS = "idle walk sit sleep happy held fall land blink look wake wave annoyed".split()
-OPTIONAL = ("headphones listen dance sulk sitdown sitblink sitlook sitsway sitpat sitthink stretch yawn preen pat think "
-            "dizzy turn rock sneeze trip cheer slump nightwave nod talk sittalk hark sithark sitread sittea sitlaptop").split()  # left out if they were not rendered
+# All of them: another character may lack some, she may not.
+CLIPS = ("idle walk sit sleep happy held fall land blink look wake wave annoyed "
+         "headphones listen dance sulk sitdown sitblink sitlook sitsway sitpat sitthink stretch yawn preen pat think "
+         "dizzy turn rock sneeze trip cheer slump nightwave nod talk sittalk hark sithark sitread sittea sitlaptop").split()
 LICENCE = {
     "docs/EN_Unity-Chan License Terms and Condition_UCL3.0.pdf": "UCL3.0_EN.pdf",
     "docs/JP_Unity-Chan License Terms and Condition_UCL3.0.pdf": "UCL3.0_JP.pdf",
@@ -38,12 +39,15 @@ Licence: https://unity3d.jp/unity-chan_contents/license.php?lang=en
 
 def main():
     source, out = Path(sys.argv[1]), Path(sys.argv[2])
+    missing = [n for n in CLIPS if not all((source / f"{n}.{end}").exists() for end in ("json", "png"))]
+    if missing:
+        sys.exit(f"{source} lacks {', '.join(missing)}: render them first. Nothing was written.")
     out.mkdir(parents=True, exist_ok=True)
     pack = {
         "format": 1, "name": "Unity-chan", "credit": "© Unity Technologies Japan/UCL",
         "license": "Unity-chan License 3.0", "height": 320, "faces": "right", "clips": {},
     }
-    for name in CLIPS + [n for n in OPTIONAL if (source / f"{n}.json").exists()]:
+    for name in CLIPS:
         entry = json.loads((source / f"{name}.json").read_text())
         pack["clips"][name] = entry
         image = Image.open(source / entry["sheet"])

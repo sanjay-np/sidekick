@@ -1,6 +1,6 @@
 # Plan: chat through OpenCode
 
-Not built yet. Checked against OpenCode 2.6.7 on 2026-12-27, from its API description only: no message has been sent.
+Built on 2026-12-27. This is the plan as it was then; how it works now is in [CONTRACT.md](CONTRACT.md), Chat.
 
 ## What the user gets
 
@@ -29,9 +29,9 @@ asked for anyway, she rejects it. (Changed on 2026-12-27: `read` asks, and gets 
 
 ## Typing
 
-Nothing in the app takes keys today. Wayland: keyboard interactivity on the layer surface, only while the box is open,
+Wayland: keyboard interactivity on the layer surface, only while the box is open,
 and libxkbcommon for layouts (Nepali layouts included). X11: input focus on her window. Input methods such as fcitx and
-ibus need another protocol and come later.
+ibus came later (2026-12-30), on Wayland only.
 
 ## Steps
 
@@ -41,7 +41,7 @@ ibus need another protocol and come later.
 4. The same on X11. All six test desktops.
 5. Install, then the shortcut in the user's own niri config, after asking.
 
-Later: tools with a "hold to allow" button, fcitx and ibus, voice.
+Later: tools with a "hold to allow" button. Voice is built, see [VOICE-PLAN.md](VOICE-PLAN.md).
 
 ## Settings
 

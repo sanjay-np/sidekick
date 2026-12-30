@@ -1,0 +1,42 @@
+name: Checks
+
+on:
+  push:
+    branches: ["**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install what she is built with
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libxkbcommon-dev
+          rustup toolchain install stable --profile minimal --component rustfmt
+          rustup default stable
+      - name: Formatting
+        run: cargo fmt --check
+      - name: Tests
+        run: cargo test --locked
+      - name: OpenCode plugin
+        run: node --test tools/opencode-plugin.test.mjs
+      - name: Release build
+        run: tools/release.sh
+      - name: Hooks stay silent and quick
+        run: tools/test_hook.py
+      - name: Character folders
+        run: |
+          target/release/sidekick --check assets/unity-chan
+          target/release/sidekick --check assets/placeholder

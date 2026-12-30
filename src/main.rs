@@ -37,11 +37,11 @@ use signal_hook::consts::{SIGINT, SIGTERM, SIGUSR1};
 
 use brain::{Brain, Doing, Settings, State};
 use chat::Chat;
-use config::{Action, Config, MAX_HEIGHT, MIN_HEIGHT, Night, Replies};
+use config::{Action, Activity, Config, MAX_HEIGHT, MIN_HEIGHT, Night, Replies};
 use desktop::{Button, Desktop, Event, Sprite, Watch};
 use idle::Idle;
 use message::{Heard, Note, Post, Request, Words};
-use overlay::{HEARTS, Hit, Item, Menu, Overlay, Scene, Spot};
+use overlay::{HEARTS, Hit, Item, Menu, Overlay, Scene, Spot, Tuning};
 use pack::{Art, Pack, Rect, Shot};
 use talk::{Ear, Talk, Turn, Wish};
 use voice::{Voice, VoiceSettings};
@@ -56,6 +56,8 @@ const MENU_REST: f64 = 1.5;
 const SIZE_STEP: f64 = 20.0;
 /// How long "Do not disturb" lasts.
 const QUIET: f64 = 3600.0;
+/// Minutes she does without attention if that is switched on in the menu and never configured.
+const ATTENTION: f64 = 60.0;
 /// Two clicks on her within this time, and this close together, open the chat.
 const DOUBLE_CLICK: (f64, f64) = (0.4, 8.0);
 /// Logical pixels in a line of her answer, for the wheel.
@@ -198,9 +200,9 @@ struct Log {
     last_state: Option<State>,
     last_move: f64,
     last_place: (f64, f64),
-    /// The text of the open bubble with how many wait, and whether the menu is open.
+    /// The text of the open bubble with how many wait, and whether the open menu shows settings.
     last_bubble: Option<(String, usize)>,
-    last_menu: bool,
+    last_menu: Option<bool>,
     /// Whether the chat box is open, and how it stands with the last question.
     last_chat: Option<(Turn, Ear, bool)>,
 }
@@ -277,14 +279,15 @@ impl Log {
                 None => json!({"event": "chat", "t": tidy(now), "open": false}),
             });
         }
-        if scene.menu.is_some() != self.last_menu {
-            self.last_menu = scene.menu.is_some();
+        let menu = scene.menu.map(|menu| menu.settings);
+        if menu != self.last_menu {
+            self.last_menu = menu;
             let items: serde_json::Map<String, Value> = overlay
                 .item_boxes()
                 .into_iter()
                 .map(|(item, place)| (item.name().to_owned(), json!(corners(place))))
                 .collect();
-            self.line(&if self.last_menu {
+            self.line(&if menu.is_some() {
                 json!({"event": "menu", "t": tidy(now), "open": true, "items": items})
             } else {
                 json!({"event": "menu", "t": tidy(now), "open": false})
@@ -300,7 +303,7 @@ impl Log {
         if self.last_chat.take().is_some() {
             self.line(&json!({"event": "chat", "t": tidy(now), "open": false}));
         }
-        if std::mem::take(&mut self.last_menu) {
+        if self.last_menu.take().is_some() {
             self.line(&json!({"event": "menu", "t": tidy(now), "open": false}));
         }
     }
@@ -347,12 +350,20 @@ fn live(config: &Config) -> Result<()> {
         .ok()
     });
     lock::watch(post.clone());
-    if config.music && pack.listens() {
-        music::watch(post.clone(), &config.music_ignore);
+    let music = pack.listens().then(|| saved::get("music", config.music, |_| true));
+    let mut players = Some((post.clone(), config.music_ignore.clone()));
+    if music == Some(true)
+        && let Some((post, ignore)) = players.take()
+    {
+        music::watch(post, &ignore);
     }
     alerts::watch(&post, config.battery, config.disk, config.github);
     let chat = config.chat.then(|| Chat::new(post.clone(), &config.chat_model)).transpose()?;
-    let settings = VoiceSettings { name: config.voice_name, pitch: config.voice_pitch };
+    let settings = VoiceSettings {
+        name: config.voice_name,
+        pitch: config.voice_pitch,
+        language: config.voice_language,
+    };
     let voice = (config.chat && config.voice).then(|| Voice::new(post, settings)).transpose()?;
     let nap_after = Duration::from_secs_f64(config.nap_after);
     let idle = Idle::new(nap_after);
@@ -379,14 +390,18 @@ fn live(config: &Config) -> Result<()> {
         }
     };
     let wanted_height =
-        if config.height_asked { config.height } else { saved::height(config.height) };
+        if config.height_asked { config.height } else { saved_height(config.height) };
     let art = load_art(&pack, wanted_height, scale)?;
     let seed = config.seed.unwrap_or_else(|| {
         let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
         time.as_nanos() as u64 ^ u64::from(std::process::id())
     });
+    let activity = saved::get("activity", config.activity, |_| true);
+    let attention_minutes = saved::get("attention", config.attention_minutes, |minutes| {
+        *minutes == 0.0 || *minutes == on_minutes(config.attention_minutes)
+    });
     let settings = Settings {
-        activity: config.activity,
+        activity,
         still: config.still,
         may_nap: config.may_nap,
         // 0: until she is called back.
@@ -395,11 +410,14 @@ fn live(config: &Config) -> Result<()> {
         } else {
             config.hide_minutes * 60.0
         },
-        attention_seconds: if config.attention_minutes == 0.0 {
-            f64::INFINITY
-        } else {
-            config.attention_minutes * 60.0
-        },
+        attention_seconds: attention_seconds(attention_minutes),
+    };
+    let replies = saved::get("voice_replies", config.voice_replies, |_| true);
+    let tuning = Tuning {
+        activity,
+        music,
+        attention: attention_minutes > 0.0,
+        aloud: voice.is_some().then_some(replies),
     };
     let start = Instant::now();
     let log = Log {
@@ -409,7 +427,7 @@ fn live(config: &Config) -> Result<()> {
         last_move: 0.0,
         last_place: (0.0, 0.0),
         last_bubble: None,
-        last_menu: false,
+        last_menu: None,
         last_chat: None,
     };
     log.line(&json!({"event": "start", "backend": backend.name(), "idle": idle_name,
@@ -435,7 +453,15 @@ fn live(config: &Config) -> Result<()> {
         chat,
         talk: Talk::new(voice.is_some()),
         voice,
-        replies: config.voice_replies,
+        tuning,
+        configured: Configured {
+            activity: config.activity,
+            music: config.music,
+            attention_minutes: config.attention_minutes,
+            replies: config.voice_replies,
+        },
+        players,
+        playing: false,
         pointed: None,
         keyboard: None,
         pressed: None,
@@ -461,6 +487,14 @@ enum Target {
     Her,
 }
 
+/// What the config says of the settings that the menu can change.
+struct Configured {
+    activity: Activity,
+    music: bool,
+    attention_minutes: f64,
+    replies: Replies,
+}
+
 /// Everything about her while she is on the screen.
 struct Life {
     pack: Pack,
@@ -484,9 +518,14 @@ struct Life {
     /// Her line to OpenCode, if she can be talked to, and the chat box.
     chat: Option<Chat>,
     talk: Talk,
-    /// Her ears and her voice, and which answers she reads aloud.
+    /// Her ears and her voice.
     voice: Option<Voice>,
-    replies: Replies,
+    /// How she is set now, and what the config says.
+    tuning: Tuning,
+    configured: Configured,
+    /// What it takes to follow the media players, until that begins, and whether one plays.
+    players: Option<(Post, Vec<String>)>,
+    playing: bool,
     /// What the pointer is on in it.
     pointed: Option<Spot>,
     /// The keyboard is to be taken or given back.
@@ -539,6 +578,9 @@ impl Life {
                 if self.draw(desktop, now)? {
                     drawn = now;
                 }
+                if let Some(caret) = self.overlay.caret().filter(|_| self.talk.open) {
+                    desktop.caret_at(caret);
+                }
             } else {
                 next = next.min(drawn + FRAME);
             }
@@ -558,6 +600,10 @@ impl Life {
             for event in desktop.wait(wait)? {
                 if event == Event::Closed {
                     return Ok(());
+                }
+                if event == Event::Unfinished {
+                    let (text, caret) = desktop.unfinished();
+                    self.talk.unfinished = (text.to_owned(), caret);
                 }
                 self.handle(&event, self.now());
             }
@@ -618,7 +664,12 @@ impl Life {
                     self.close_chat(now);
                 }
             }
-            Request::Music(playing) => self.brain.music(playing, now),
+            Request::Music(playing) => {
+                self.playing = playing;
+                if self.tuning.music == Some(true) {
+                    self.brain.music(playing, now);
+                }
+            }
             Request::Chat if self.talk.open => self.close_chat(now),
             Request::Chat => self.open_chat(now),
             Request::NewChat => {
@@ -698,8 +749,11 @@ impl Life {
                 self.grant(wish, now);
             }
             Event::Scroll { by } if self.talk.open => self.overlay.scroll(by / CHAT_LINE, 0.0),
-            Event::Unfocused => self.talk.focused = false,
-            Event::Key(_) | Event::Scroll { .. } => {}
+            Event::Unfocused => {
+                self.talk.focused = false;
+                self.talk.unfinished = Default::default();
+            }
+            Event::Key(_) | Event::Scroll { .. } | Event::Unfinished => {}
             Event::Away => {
                 self.brain.handle(event, false, now);
                 self.close_chat(now);
@@ -803,6 +857,8 @@ impl Life {
             height: self.wanted_height,
             can_shrink: next_size(self.wanted_height, false).is_some(),
             can_grow: next_size(self.wanted_height, true).is_some(),
+            tuning: self.tuning,
+            settings: false,
         });
         self.menu_left = None;
     }
@@ -837,6 +893,7 @@ impl Life {
             }
             self.grant(Wish::Hush, now);
             self.pointed = None;
+            self.talk.unfinished = Default::default();
             self.keyboard = Some(false);
             self.brain.hold(false, now);
         }
@@ -893,10 +950,10 @@ impl Life {
     }
 
     fn hear(&mut self, number: u64, words: Words, now: f64) {
-        let aloud = match self.replies {
-            Replies::Spoken => self.talk.spoken,
-            Replies::Always => true,
-            Replies::Never => false,
+        let aloud = match self.tuning.aloud {
+            Some(Replies::Spoken) => self.talk.spoken,
+            Some(Replies::Always) => true,
+            Some(Replies::Never) | None => false,
         };
         // Only while the box is open: it shows who is speaking, and how to stop it.
         let aloud = aloud && self.talk.open && self.talk.awaits(number);
@@ -940,8 +997,63 @@ impl Life {
                 self.brain.quiet(seconds, now);
                 self.close_menu(now);
             }
+            Item::Settings | Item::Back => {
+                if let Some(menu) = &mut self.menu {
+                    (menu.settings, menu.hover) = (item == Item::Settings, None);
+                }
+            }
+            Item::Activity | Item::Music | Item::Attention | Item::Aloud => self.tune(item, now),
             Item::Quit => self.quit = true,
         }
+    }
+
+    /// Changes a setting to the next of its values, for now and for the next time she starts.
+    fn tune(&mut self, item: Item, now: f64) {
+        let (tuning, configured) = (&mut self.tuning, &self.configured);
+        let kept = match item {
+            Item::Activity => {
+                tuning.activity = match tuning.activity {
+                    Activity::Calm => Activity::Normal,
+                    Activity::Normal => Activity::Lively,
+                    Activity::Lively => Activity::Calm,
+                };
+                self.brain.set_activity(tuning.activity, now);
+                saved::keep("activity", tuning.activity, configured.activity)
+            }
+            Item::Music => {
+                let on = tuning.music != Some(true);
+                tuning.music = Some(on);
+                if on && let Some((post, ignore)) = self.players.take() {
+                    music::watch(post, &ignore);
+                }
+                self.brain.music(on && self.playing, now);
+                saved::keep("music", on, configured.music)
+            }
+            Item::Attention => {
+                tuning.attention = !tuning.attention;
+                let minutes =
+                    if tuning.attention { on_minutes(configured.attention_minutes) } else { 0.0 };
+                self.brain.set_attention(attention_seconds(minutes), now);
+                saved::keep("attention", minutes, configured.attention_minutes)
+            }
+            Item::Aloud => {
+                let next = match tuning.aloud {
+                    Some(Replies::Spoken) => Replies::Always,
+                    Some(Replies::Always) => Replies::Never,
+                    Some(Replies::Never) | None => Replies::Spoken,
+                };
+                tuning.aloud = Some(next);
+                saved::keep("voice_replies", next, configured.replies)
+            }
+            _ => return,
+        };
+        if let Err(error) = kept {
+            eprintln!("sidekick: the setting won't be remembered: {error:#}");
+        }
+        if let Some(menu) = &mut self.menu {
+            menu.tuning = self.tuning;
+        }
+        self.log.line(&json!({"event": "setting", "t": tidy(now), "name": item.name()}));
     }
 
     fn set_height(&mut self, height: f64, now: f64) {
@@ -955,7 +1067,7 @@ impl Life {
             menu.can_grow = next_size(height, true).is_some();
         }
         if let Some(configured) = self.keep_size
-            && let Err(error) = saved::keep_height(height, configured)
+            && let Err(error) = saved::keep("height", height, configured)
         {
             eprintln!("sidekick: her size won't be remembered: {error:#}");
         }
@@ -1029,6 +1141,21 @@ impl Life {
         }
         Ok(!same)
     }
+}
+
+/// The size chosen in the menu, else the configured one.
+fn saved_height(configured: f64) -> f64 {
+    saved::get("height", configured, |height| (MIN_HEIGHT..=MAX_HEIGHT).contains(height))
+}
+
+/// How long she does without attention once that is switched on.
+fn on_minutes(configured: f64) -> f64 {
+    if configured > 0.0 { configured } else { ATTENTION }
+}
+
+/// 0 minutes: she never asks.
+fn attention_seconds(minutes: f64) -> f64 {
+    if minutes > 0.0 { minutes * 60.0 } else { f64::INFINITY }
 }
 
 /// The next size up or down in the menu's steps. None if there is none.

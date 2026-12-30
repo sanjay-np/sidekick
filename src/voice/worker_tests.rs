@@ -520,10 +520,3 @@ fn silence_around_a_sentence_goes() {
     assert_eq!(trim(&short, 10), short);
     assert!(trim(&sound(&[(100, 0.005)]), 10).is_empty() && trim(&[], 10).is_empty());
 }
-
-#[test]
-fn letters_choose_the_language() {
-    assert_eq!(language("Hello, 5 friends"), "en");
-    assert_eq!(language("नमस्ते, OK?"), "hi");
-    assert_eq!(language("123"), "en");
-}

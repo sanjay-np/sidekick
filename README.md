@@ -24,7 +24,7 @@ made, sold or endorsed by Unity Technologies Japan.
 | Click her several times quickly | gets annoyed |
 | Drag her, let go or throw her | dangles, falls, lands |
 | Shake her or throw her hard | is dizzy for a moment |
-| Right-click her | opens her menu: talk (if the chat is on), hide, do not disturb, size, quit |
+| Right-click her | opens her menu: talk (if the chat is on), hide, do not disturb, size, settings, quit |
 | Double-click her body | opens the chat, if it is switched on |
 | Leave for 10 minutes, or lock the screen | nods off; wakes and waves when you return |
 | Play music or a video | puts headphones on, listens, dances now and then |
@@ -39,7 +39,12 @@ sooner, and waves with her eyes half shut. Clicks beside her go to whatever is b
 
 For the music she asks your media players (MPRIS) only whether they play, never what.
 
-<img src="docs/images/menu.png" width="420" alt="Her menu: talk to me, hide for 1 hour, do not disturb for 1 hour, size, quit">
+<p>
+  <img src="docs/images/menu.png" width="400" alt="Her menu: talk to me, hide for 1 hour, do not disturb for 1 hour, size, settings, quit">
+  <img src="docs/images/settings.png" width="400" alt="Its settings: activity, listen to music, ask for attention, read answers aloud, back">
+</p>
+
+On a touchscreen, tap instead of clicking, drag her with a finger, and hold still on her for the menu.
 
 ## Let her tell you things
 
@@ -122,6 +127,7 @@ Mod+S repeat=false { spawn "/home/YOU/.local/bin/sidekick" "chat"; }
 | Enter, Shift+Enter | send; a new line |
 | Escape | stops an answer that is coming, otherwise closes the box |
 | Up, Down, Page Up, Page Down, the wheel | scroll the answer |
+| Ctrl+V, Shift+Insert | paste text |
 
 While she looks for an answer she has a hand at her chin. If you close the box early, she tells you the
 answer in a bubble; click it to get back. `sidekick ask TEXT` asks from a terminal or a script, and
@@ -132,12 +138,13 @@ always says no. (OpenCode's free models refuse a conversation without it.) She c
 message. She can't read your files, run commands or see your screen. The conversation is kept by OpenCode
 like any other of yours, under the folder `~/.local/share/sidekick/chat`.
 
-Pasting and input methods such as fcitx and ibus don't work in the box yet.
+Input methods such as fcitx and ibus work in the box on Wayland desktops that offer them to apps (the protocol
+is text-input-v3), but not on X11 or GNOME.
 
 ### Talk aloud
 
-She can also listen and speak, in English. All of that happens on your computer: no sound leaves it or is
-saved, and only the written question goes to the model. You need PipeWire or PulseAudio, a 64-bit PC
+She can also listen and speak, in English or [another language](#other-languages). All of that happens on
+your computer: no sound leaves it or is saved, and only the written question goes to the model. You need PipeWire or PulseAudio, a 64-bit PC
 (x86-64, with glibc) and 700 MB of free disk while installing, 322 MB afterwards.
 
 ```sh
@@ -158,12 +165,34 @@ Mod+Shift+S repeat=false { spawn "/home/YOU/.local/bin/sidekick" "talk"; }
   and so does closing the box.
 - `voice_name` chooses one of five voices and `voice_pitch` raises it by so many half tones.
 
-A helper process does the work. It needs up to 600 MB of memory, and is gone after two quiet minutes.
+A helper process does the work. It needs up to 600 MB of memory for English, and is gone after two quiet minutes.
 `sidekick voice status` tells whether the download is there, and `sidekick voice remove` deletes it.
+
+#### Other languages
+
+Set `voice_language` in her settings, then run `sidekick voice install`, also if you did before. For all languages but
+English she listens with a different model: 467 MB to download in all, 547 MB afterwards, 1.2 GB while
+installing, and up to 900 MB of memory while she uses it.
+
+Expect more mistakes than in English. With 20 recordings of real people for each language, she got so many words wrong:
+
+| English | Spanish | German | Hindi | Nepali |
+|---|---|---|---|---|
+| 7 % | 8 % | 21 % | 27 % | 48 %, often only in the spelling |
+
+The others weren't measured: `ar` Arabic, `bg` Bulgarian, `cs` Czech, `da` Danish, `el` Greek, `et` Estonian, `fi` Finnish,
+`fr` French, `hr` Croatian, `hu` Hungarian, `id` Indonesian, `it` Italian, `ja` Japanese, `ko` Korean, `lt` Lithuanian,
+`lv` Latvian, `nl` Dutch, `pl` Polish, `pt` Portuguese, `ro` Romanian, `ru` Russian, `sk` Slovak, `sl` Slovenian,
+`sv` Swedish, `tr` Turkish, `uk` Ukrainian, `vi` Vietnamese. The measured ones are `en`, `es`, `de`, `hi` and `ne`.
+She reads Nepali aloud with a Hindi pronunciation.
 
 ## Install
 
-You need Rust 1.90 or newer and libxkbcommon with its development files (`libxkbcommon-dev` on Debian and
+**Ready-made:** if there is an archive on the releases page, unpack it and run `./install.sh` in its folder. It
+is for 64-bit Intel and AMD computers with libxkbcommon and glibc 2.35 or newer (Debian 12, Ubuntu 22.04,
+Fedora 36). To update her, do the same with a newer archive.
+
+**From source:** you need Rust 1.90 or newer and libxkbcommon with its development files (`libxkbcommon-dev` on Debian and
 Ubuntu, `libxkbcommon-devel` on Fedora; on Arch they come with `libxkbcommon`). In this folder:
 
 ```sh
@@ -173,6 +202,9 @@ mkdir -p ~/.local/share/sidekick/assets
 cp -r assets/unity-chan ~/.local/share/sidekick/assets/
 mkdir -p ~/.local/share/applications
 sed "s#^Exec=.*#Exec=$HOME/.local/bin/sidekick#" packaging/sidekick.desktop > ~/.local/share/applications/sidekick.desktop
+for size in 48 128 256; do
+  install -Dm644 packaging/icons/sidekick-$size.png ~/.local/share/icons/hicolor/${size}x$size/apps/sidekick.png
+done
 ```
 
 Then start her from your app menu, or run `~/.local/bin/sidekick`.
@@ -187,11 +219,11 @@ cp ~/.local/share/applications/sidekick.desktop ~/.config/autostart/
 Window managers that ignore that folder have their own way, for example `exec ~/.local/bin/sidekick` in
 sway and i3. Use only one of the two.
 
-**Update:** `git pull`, repeat the commands above, then `sidekick quit` and start her again. Don't leave out
+**Update from source:** `git pull`, repeat the commands above, then `sidekick quit` and start her again. Don't leave out
 the pictures: new things she does need new ones.
 
-**Remove:** delete those files (also the one in `~/.config/autostart`), `~/.local/share/sidekick` and
-`~/.local/state/sidekick`.
+**Remove:** delete those files (also the one in `~/.config/autostart`, and `sidekick.png` in the folders of
+`~/.local/share/icons/hicolor`), `~/.local/share/sidekick` and `~/.local/state/sidekick`.
 
 ## Settings
 
@@ -217,11 +249,13 @@ voice = false            # listen and speak; see Talk aloud above
 voice_name = 1           # 1 to 5
 voice_pitch = 0.0        # half tones higher, -6 to 6
 voice_replies = "spoken" # read answers aloud: spoken (questions), always or never
+voice_language = "en"    # what she listens to and speaks; see Talk aloud above
 pack = "/path/to/another/character"
 ```
 
-The size you choose in her menu is remembered in `~/.local/state/sidekick` until you change `height`
-here.
+Her menu can change `height`, and under Settings `activity`, `music`, whether she asks for attention, and
+`voice_replies`. What you choose there is remembered in `~/.local/state/sidekick`, and counts until you change the
+same setting here.
 
 `sidekick --help` lists the command line options.
 
@@ -242,7 +276,7 @@ Known limits:
 
 - **GNOME:** she can't tell whether you are typing, so she naps 10 minutes after you last touched her.
   She may also stay on top of fullscreen Wayland apps; right-click to hide her.
-- **Touchscreens** don't work on Wayland yet.
+- **Touchscreens and input methods** were tried only with pretended ones, on KWin and sway.
 - A Wayland desktop with neither layer-shell nor XWayland can't show her.
 - Several real monitors haven't been tested.
 
@@ -260,7 +294,14 @@ node --test tools/opencode-plugin.test.mjs      # the OpenCode plugin
 tools/test_hook.py                              # hooks stay silent and quick; needs a release build
 tools/desktops/run.sh all                       # real desktops in Podman containers
 tools/readme_pictures.sh                        # makes the pictures on this page again
+tools/icon.sh                                   # and her icon
 ```
+
+`tools/package.sh` makes the archive of a release in `work/package`, inside a Debian 12 container. For a new
+version, change it in `Cargo.toml`, build once so that `Cargo.lock` follows, commit, then push a tag such as
+`v0.1.0`: GitHub makes a draft release with the archive, to be published by hand.
+
+GitHub runs the first three on every push, with a check of the formatting and of both character folders.
 
 [docs/CONTRACT.md](docs/CONTRACT.md) describes how she behaves and how the parts fit together,
 [tools/desktops/README.md](tools/desktops/README.md) the test desktops. `tools/heavy.sh COMMAND` runs a build
@@ -269,10 +310,10 @@ or test with a memory limit, one at a time, for computers with little memory.
 ## Licences
 
 - **Code:** MIT, see [LICENSE](LICENSE).
-- **What `sidekick voice install` downloads** isn't part of her: sherpa-onnx (Apache 2.0), Moonshine and
-  Silero VAD (MIT), and Supertonic 3 (OpenRAIL-M, which forbids harmful uses). Their licences are kept
+- **What `sidekick voice install` downloads** isn't part of her: sherpa-onnx and Omnilingual ASR (Apache 2.0),
+  Moonshine and Silero VAD (MIT), and Supertonic 3 (OpenRAIL-M, which forbids harmful uses). Their licences are kept
   beside them.
-- **Unity-chan's pictures** (`assets/unity-chan`, and those on this page in `docs/images`): the Unity-chan License 3.0, in
+- **Unity-chan's pictures** (`assets/unity-chan`, her icon in `packaging/icons`, and those on this page in `docs/images`): the Unity-chan License 3.0, in
   [assets/unity-chan/License](assets/unity-chan/License). If you pass them on, keep that folder and the
   line `© Unity Technologies Japan/UCL`. **They must not be used as training data or input for AI image
   generation.**

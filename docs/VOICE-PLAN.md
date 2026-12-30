@@ -17,6 +17,27 @@ the chat model, as when it is typed.
 Turned down: Kokoro (1.1 to 1.5 of real time, drops numbers), Kitten (0.6, drops numbers), Parakeet 110M (as good as
 Moonshine, no better), Parakeet Redux (4 times slower, no better). OpenCode's own voice models need paid keys.
 Generated speech is easier than people: real mistakes will be more. Neither model knows Nepali.
+
+## Other languages (2026-12-30)
+
+`voice_language` chooses one of the 31 languages of Supertonic 3, or Nepali, which it reads as Hindi. English keeps
+Moonshine. For all others she listens with Omnilingual ASR (300M, CTC, int8, by Meta; Apache-2.0): 292 MB to download, 366 MB
+installed, 0.11 to 0.17 of real time. Measured with 20 recordings of real people for each language, from the development set
+of Google's FLEURS:
+
+| | Words wrong | Letters wrong |
+|---|---|---|
+| English, Moonshine | 7 % | 4 % |
+| English, Omnilingual | 13 % | 4 % |
+| Spanish | 8 % | 2 % |
+| German | 21 % | 4 % |
+| Hindi | 27 % | 10 % |
+| Nepali | 48 % | 13 % |
+
+It writes no punctuation. It can't be told the language, and takes short questions for another one now and then: of 163
+pieces of 1.5 to 4 seconds in Nepali and Hindi, 30 came out in wrong letters. So she looks at the letters and hears the same sound
+again at 0.95, 1.2 and 0.8 of the speed until they fit, which left 9. If they never do, she heard nothing.
+Moonshine has models for six more languages, but only for non-commercial use.
 Supertonic's weights are under OpenRAIL-M (it forbids harmful uses), so they are downloaded, never shipped with her.
 
 ## How it works
@@ -32,7 +53,8 @@ Supertonic's weights are under OpenRAIL-M (it forbids harmful uses), so they are
   sends, Escape cancels. 20 seconds of silence close the microphone, and one minute is the longest question.
 - **Answering:** she reads answers aloud to questions that were spoken, sentence by sentence while they come. `voice_replies`:
   "spoken", "always" or "never". Talking to her, Escape or closing the box stops her voice.
-- **Settings:** `voice = false`, `voice_name = 1` (1 to 5), `voice_pitch = 0.0` (half tones), `voice_replies = "spoken"`.
+- **Settings:** `voice = false`, `voice_name = 1` (1 to 5), `voice_pitch = 0.0` (half tones), `voice_replies = "spoken"`,
+  `voice_language = "en"`.
 - **Sound:** through `pw-record` and `pw-play`, else `parec` and `pacat`: no sound library in her.
 
 ## Worker protocol: JSON lines
@@ -44,4 +66,4 @@ From it: `{"is":"listening"}` once the microphone is really open, `{"is":"level"
 while it is, `{"is":"thinking"}` after the microphone closed, `{"is":"heard","text":"…"}` (empty if nothing was said),
 `{"is":"speaking","on":true}`, `{"is":"failed","why":"…"}`. What is said never goes into a log.
 
-Later: a wake word, quieter music while she listens, other languages, moving lips.
+Later: a wake word, quieter music while she listens.
