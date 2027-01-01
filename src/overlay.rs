@@ -1924,11 +1924,13 @@ mod tests {
             let held = Show { clip: Some((Clip::Held, 0)), ..text(build) };
             self.save("held", (700.0, 340.0), (60.0, 20.0), &held);
             let menu = |hover, sizes| Show { menu: Some((hover, sizes)), ..Show::default() };
-            self.save("menu", area, (120.0, 330.0), &menu(Some(Item::Hide), true));
+            // With room for the menu beside her: these two are in the README.
+            let wide = (440.0, 340.0);
+            self.save("menu", wide, (96.0, 330.0), &menu(Some(Item::Hide), true));
             self.save("menu-left", area, (330.0, 330.0), &menu(Some(Item::Larger), true));
             self.save("menu-off", area, (120.0, 330.0), &menu(None, false));
             let settings = Show { settings: true, ..menu(Some(Item::Music), true) };
-            self.save("menu-settings", area, (120.0, 330.0), &settings);
+            self.save("menu-settings", wide, (96.0, 330.0), &settings);
             self.save("menu-above", (300.0, 340.0), (150.0, 330.0), &menu(None, true));
             self.chats();
             for step in [0.15, 0.4, 0.8, 1.2, 1.5] {
