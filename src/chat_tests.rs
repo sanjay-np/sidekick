@@ -24,6 +24,8 @@ struct Manner {
     lost: bool,
     /// The line breaks in the middle of the answer.
     cut: bool,
+    /// It answers with an order.
+    helpful: bool,
 }
 
 #[derive(Default)]
@@ -179,7 +181,12 @@ fn serve(mut stream: TcpStream, seen: &Mutex<Seen>, manner: Manner) -> std::io::
                     json!({"sessionID": id, "error": error}),
                 );
             }
-            if !manner.mute {
+            if manner.helpful {
+                event(&mut stream, "session.text.started", json!({"sessionID": id}))?;
+                for part in ["Sure!\n@rem", "ind 20m call", " Ram\n\nAnything", " else?\n@focus"] {
+                    event(&mut stream, "session.text.delta", delta(part))?;
+                }
+            } else if !manner.mute {
                 event(&mut stream, "session.text.started", json!({"sessionID": id}))?;
                 event(&mut stream, "session.text.delta", delta("Hi, "))?;
                 event(&mut stream, "session.text.delta", delta("नमस्ते \"you\"\n"))?;
@@ -263,19 +270,19 @@ fn answer(requests: &Receiver<Request>, number: u64) -> (String, Words) {
 fn asks_and_hears_the_answer() {
     let fake = Fake::new("asks", Manner::default());
     let (chat, requests) = fake.chat("");
-    chat.ask(1, "hello \"you\"");
+    chat.ask(1, "hello \"you\"", "");
     assert_eq!(answer(&requests, 1), ("Hi, नमस्ते \"you\"\n\n\n👋".into(), Words::Done));
-    chat.ask(2, "again");
+    chat.ask(2, "again", "");
     assert_eq!(answer(&requests, 2).1, Words::Done);
     // The conversation goes on after a restart.
     drop(chat);
     let (chat, requests) = fake.chat("");
-    chat.ask(1, "still there?");
+    chat.ask(1, "still there?", "");
     assert_eq!(answer(&requests, 1).1, Words::Done);
     assert_eq!(fake.seen.lock().unwrap().created, 1);
     // Until it is to be forgotten.
     chat.forget();
-    chat.ask(2, "who are you?");
+    chat.ask(2, "who are you?", "");
     assert_eq!(answer(&requests, 2).1, Words::Done);
     let seen = fake.seen.lock().unwrap();
     assert_eq!(seen.created, 2);
@@ -284,10 +291,61 @@ fn asks_and_hears_the_answer() {
 }
 
 #[test]
+fn orders_are_taken_out_of_the_answer() {
+    let fake = Fake::new("orders", Manner { helpful: true, ..Manner::default() });
+    let (chat, requests) = fake.chat("");
+    chat.ask(1, "remind me of Ram", "Now: noon");
+    let order = |verb: &str, rest: &str| Words::Order(verb.into(), rest.into());
+    let mut got = Vec::new();
+    while got.last() != Some(&Words::Done) {
+        match requests.recv_timeout(Duration::from_secs(20)).unwrap() {
+            Request::Words(1, words) => got.push(words),
+            other => panic!("{other:?}"),
+        }
+    }
+    let text: String = got
+        .iter()
+        .filter_map(|words| if let Words::Piece(text) = words { Some(text.as_str()) } else { None })
+        .collect();
+    assert_eq!(text, "Sure!\n\nAnything else?\n");
+    got.retain(|words| matches!(words, Words::Order(..)));
+    assert_eq!(got, [order("remind", "20m call Ram"), order("focus", "")]);
+    let seen = fake.seen.lock().unwrap();
+    let (_, prompt) = seen.requests.iter().find(|(line, _)| line.ends_with("/prompt")).unwrap();
+    let prompt: Value = serde_json::from_str(prompt).unwrap();
+    assert_eq!(prompt, json!({"text": "[Now: noon]\n\nremind me of Ram"}));
+}
+
+#[test]
+fn a_new_person_begins_a_new_conversation() {
+    let fake = Fake::new("person", Manner::default());
+    let (chat, requests) = fake.chat("");
+    chat.ask(1, "hello", "");
+    assert_eq!(answer(&requests, 1).1, Words::Done);
+    // As the version before kept it.
+    fs::write(&fake.places.memory, json!({"session": "ses_1"}).to_string()).unwrap();
+    chat.ask(2, "hello", "");
+    assert_eq!(answer(&requests, 2).1, Words::Done);
+    chat.ask(3, "hello", "");
+    assert_eq!(answer(&requests, 3).1, Words::Done);
+    assert_eq!(fake.seen.lock().unwrap().created, 2);
+    // The server needs a while to notice: so it is told when she starts, not at the first question.
+    drop(chat);
+    let file = fake.places.room.join("opencode.json");
+    fs::write(&file, "{}").unwrap();
+    let _chat = fake.chat("");
+    let until = Instant::now() + Duration::from_secs(10);
+    while !fs::read_to_string(&file).unwrap_or_default().contains("right hand") {
+        assert!(Instant::now() < until, "her role wasn't written");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
 fn her_session_can_do_nothing_but_talk() {
     let fake = Fake::new("rules", Manner { nosy: true, ..Manner::default() });
     let (chat, requests) = fake.chat("some/model/name");
-    chat.ask(1, "hello");
+    chat.ask(1, "hello", "");
     assert_eq!(answer(&requests, 1).1, Words::Done);
     let seen = fake.seen.lock().unwrap();
     assert_eq!(seen.session["permissions"], only_talking());
@@ -313,7 +371,7 @@ fn her_session_can_do_nothing_but_talk() {
 fn says_nothing_where_the_rules_do_not_hold() {
     let fake = Fake::new("careless", Manner { careless: true, ..Manner::default() });
     let (chat, requests) = fake.chat("");
-    chat.ask(1, "hello");
+    chat.ask(1, "hello", "");
     let (text, end) = answer(&requests, 1);
     assert!(
         text.is_empty() && matches!(&end, Words::Failed(why) if why.contains("tools")),
@@ -324,16 +382,16 @@ fn says_nothing_where_the_rules_do_not_hold() {
     // Someone loosened them later: that conversation is over.
     let fake = Fake::new("loosened", Manner::default());
     let (chat, requests) = fake.chat("");
-    chat.ask(1, "hello");
+    chat.ask(1, "hello", "");
     assert_eq!(answer(&requests, 1).1, Words::Done);
     let allowed = json!([{"action": "*", "resource": "*", "effect": "allow"}]);
     fake.seen.lock().unwrap().session["permissions"] = allowed;
-    chat.ask(2, "hello");
+    chat.ask(2, "hello", "");
     assert_eq!(answer(&requests, 2).1, Words::Done);
     assert_eq!(fake.seen.lock().unwrap().created, 2);
     // Reading without asking is too much as well.
     fake.seen.lock().unwrap().session["permissions"][1]["effect"] = json!("allow");
-    chat.ask(3, "hello");
+    chat.ask(3, "hello", "");
     assert_eq!(answer(&requests, 3).1, Words::Done);
     assert_eq!(fake.seen.lock().unwrap().created, 3);
 }
@@ -343,13 +401,13 @@ fn stops_when_told() {
     let fake = Fake::new("stops", Manner { endless: true, ..Manner::default() });
     let (chat, requests) = fake.chat("");
     chat.stop();
-    chat.ask(1, "tell me everything");
+    chat.ask(1, "tell me everything", "");
     std::thread::sleep(Duration::from_millis(400));
     chat.stop();
     assert_eq!(answer(&requests, 1).1, Words::Stopped);
     assert!(std::mem::take(&mut fake.seen.lock().unwrap().interrupted));
     // She is closed in the middle of an answer.
-    chat.ask(2, "and more");
+    chat.ask(2, "and more", "");
     std::thread::sleep(Duration::from_millis(300));
     drop((chat, requests));
     std::thread::sleep(Duration::from_millis(500));
@@ -361,7 +419,7 @@ fn the_late_end_of_an_older_answer_is_not_hers() {
     let fake = Fake::new("late", Manner { late: true, ..Manner::default() });
     let (chat, requests) = fake.chat("");
     for turn in 1..=2 {
-        chat.ask(turn, "hello");
+        chat.ask(turn, "hello", "");
         let (text, end) = answer(&requests, turn);
         assert_eq!(end, Words::Done);
         assert!(text.starts_with("Hi, ") && !text.contains("OLD"), "{text}");
@@ -372,7 +430,7 @@ fn the_late_end_of_an_older_answer_is_not_hers() {
 fn a_question_can_fail_before_the_agent_has_it() {
     let fake = Fake::new("lost", Manner { lost: true, ..Manner::default() });
     let (chat, requests) = fake.chat("");
-    chat.ask(1, "hello");
+    chat.ask(1, "hello", "");
     assert_eq!(answer(&requests, 1).1, Words::Failed("Agent not found".into()));
     // It is over: there is nothing to stop.
     assert!(!fake.seen.lock().unwrap().interrupted);
@@ -382,7 +440,7 @@ fn a_question_can_fail_before_the_agent_has_it() {
 fn an_answer_nobody_hears_is_stopped() {
     let fake = Fake::new("cut", Manner { cut: true, ..Manner::default() });
     let (chat, requests) = fake.chat("");
-    chat.ask(1, "hello");
+    chat.ask(1, "hello", "");
     let (text, end) = answer(&requests, 1);
     assert!(text.starts_with("Hi, "), "{text}");
     assert_eq!(end, Words::Failed("OpenCode's server hung up".into()));
@@ -393,17 +451,17 @@ fn an_answer_nobody_hears_is_stopped() {
 fn faults_are_told_in_words() {
     let fake = Fake::new("fails", Manner { fail: true, ..Manner::default() });
     let (chat, requests) = fake.chat("");
-    chat.ask(1, "hello");
+    chat.ask(1, "hello", "");
     assert!(matches!(answer(&requests, 1).1, Words::Failed(why) if why.contains("used up")));
 
     let fake = Fake::new("mute", Manner { mute: true, ..Manner::default() });
     let (chat, requests) = fake.chat("");
-    chat.ask(1, "hello");
+    chat.ask(1, "hello", "");
     assert_eq!(answer(&requests, 1), ("Found it.".into(), Words::Done));
 
     // No server, and no way to start one.
     fs::remove_file(&fake.places.service).unwrap();
-    chat.ask(2, "hello");
+    chat.ask(2, "hello", "");
     assert!(
         matches!(answer(&requests, 2).1, Words::Failed(why) if why.contains("isn't installed"))
     );
@@ -424,7 +482,7 @@ fn starts_the_server_if_there_is_none() {
     fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     fake.places.opencode = Some(program);
     let (chat, requests) = fake.chat("");
-    chat.ask(1, "hello");
+    chat.ask(1, "hello", "");
     assert_eq!(answer(&requests, 1).1, Words::Done);
 }
 

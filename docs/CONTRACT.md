@@ -178,10 +178,15 @@ With `--still` she naps only if `--nap-after` is given too.
 |---|---|
 | `sidekick say [--from NAME] [--key KEY] [--for SECONDS] [--mood glad\|sad\|plain] TEXT...` | she shows it in a bubble; `-` reads the text from stdin; `--for 0` stays until clicked |
 | `sidekick unsay KEY` | takes that note back |
+| `sidekick remind WHEN TEXT...`, `sidekick forget NUMBER` | see Errands; `remind` prints the time it understood |
+| `sidekick reminders` | lists them, from her file: she need not run |
+| `sidekick focus [MINUTES] [WHAT...]`, `sidekick focus end` | default 25 minutes, at most 240 |
+| `sidekick status` | she tells what is going on |
 | `sidekick hide`, `sidekick show` | |
 | `sidekick quiet [MINUTES\|off]` | hold notes, default 60 minutes |
 | `sidekick quit` | |
 | `sidekick hook opencode` | reads what our OpenCode plugin sends on stdin; see below |
+| `sidekick hook codex` | reads local Codex hook events from stdin |
 | `sidekick hook claude` | reads a Claude Code hook's JSON on stdin; see below |
 
 They exit 0 when she took it, 1 when she isn't running, 2 when the command is wrong.
@@ -202,9 +207,34 @@ Text is plain: control characters go, except line breaks; longer than `MAX_TEXT`
 after a fraction of a second, whether or not she runs. (A wrong agent name is the one exception.) It passes on what happened and the name of the
 project folder, never what was typed, answered or run.
 
+Codex uses `UserPromptSubmit` to start tracking a turn and `PermissionRequest` to show an approval request.
+`PostToolUse` clears the request. `Stop` finishes the turn, while `Interrupt` and `SessionEnd` clear the activity
+silently. The hook returns no permission decision. A single failed tool call does not end a turn.
+
+## Errands (`src/errands.rs`)
+
+What she does for the user. She is there for them, not the other way round.
+
+- **Reminders** have a number that is never used twice. A due one becomes a note with the key `reminder:N`, and stays in the
+  file until its bubble is clicked: one that nobody saw is told again after a restart. More than two minutes late, it
+  says when it was for. At most 50, at most a year ahead. Hidden, she comes back for one, unless notes are held.
+- **Focus**: one session at a time. Meanwhile usual notes wait. At the end she cheers, then tells what waited.
+- Both go by the wall clock and are kept in `$XDG_STATE_HOME/sidekick/errands.json`, readable for the user alone. With
+  `--allow-multiple` she keeps them in memory only.
+- **Working along**: during a focus session, or when a coding agent's turn has taken 5 seconds, she sits down with `sitlaptop`
+  for a minute or more at a time, now and then with `sittea`, and doesn't stroll. This comes before music. An agent that waits
+  for the user, or hasn't been heard of for 30 minutes, doesn't count. Not with `--still`.
+- **Breaks**: when the user has been there for `break_minutes` (90; 0: never) without leaving or locking the screen, she
+  suggests one. Not while hidden, held quiet or in a focus session, whose end counts as one.
+- **What's going on** (`status`, and in the menu): agents that wait, then those at work, the focus session, the next
+  reminder, and how many notes are held. It is put together here, without the model.
+
 ## Notes
 
-- One bubble at a time, oldest first. A note with the same key replaces the old one, shown or waiting.
+- A note has a rank. `Usual` ones wait during a focus session and "do not disturb". `Wanted` ones, reminders, come through a
+  focus session and are never dropped. `Asked` ones, the answer to something the user just did, come at once and
+  aren't shown again.
+- One bubble at a time, those wanted most first, then the oldest. A note with the same key replaces the old one, shown or waiting.
 - Notes wait while she is hidden, held quiet, asleep, or the user is away or has the screen locked.
   After an hour of waiting a note is dropped.
 - A click on the bubble closes it.
@@ -215,18 +245,19 @@ project folder, never what was typed, answered or run.
 
 ## Menu
 
-A right click on her opens it, another one closes it, as does choosing (except the size buttons),
+A right click on her opens it, another one closes it, as does choosing (except Talk mode and the size buttons),
 clicking her, or 1.5 seconds with the pointer off everything drawn. She stands still meanwhile and no
 bubble is shown.
 
-Items: talk (with the chat on), hide, quiet (or end it), smaller, larger, settings, quit.
+Items: talk (with the chat on), talk_mode (with voice on), status, remind (with the chat on: opens the box with the beginning of a sentence), focus (or
+end it), hide, quiet (or end it), smaller, larger, settings, quit.
 
-`settings` turns to a second page: `activity`, `music` (if the character can listen), `attention`, `aloud` (with the voice on),
+`settings` turns to a second page: `activity`, `music` (if the character can listen), `breaks`, `attention`, `aloud` (with the voice on),
 `back`. A click there goes to the next value, which counts at once, and the menu stays open.
 Both pages are equally wide and end at the same height, so the pointer stays on the menu.
 
-What is chosen is kept in `$XDG_STATE_HOME/sidekick`, one file for each setting (`height`, `activity`, `music`, `attention`,
-`voice_replies`), with what the config said then. Once the config says something else, that counts. The config file is
+What is chosen is kept in `$XDG_STATE_HOME/sidekick`, one file for each setting (`height`, `activity`, `music`, `breaks`,
+`attention`, `voice_replies`), with what the config said then. Once the config says something else, that counts. The config file is
 never written.
 
 ## Music
@@ -278,9 +309,9 @@ Now and then she dances for a while. Little notes drift up beside her head.
 
 ## Attention
 
-If the user is there but doesn't touch her for a long time, she asks for attention.
+Only if it is switched on: if the user is there but doesn't touch her for a long time, she asks for attention.
 
-- After 60 minutes (`attention_minutes`) she waves. After a twelfth of that time, 5 minutes, she waves
+- After `attention_minutes`, 60 if switched on in the menu, she waves. After a twelfth of that time, 5 minutes, she waves
   again. After as long again she is `annoyed` once and then sulks: `sulk`, in a loop, on the spot.
 - She sulks until she is petted, stroked or touched in any other way, music plays, she is hidden, or she falls
   asleep. Petting her then is as always: `happy`, with hearts. Notes are told as always; afterwards
@@ -289,7 +320,7 @@ If the user is there but doesn't touch her for a long time, she asks for attenti
 - The time starts again whenever she is touched, a bubble is clicked, she wakes up or is called back,
   and when music, the night or "do not disturb" ends.
 - Not at night, while held quiet, with music, with `--still`, or while the menu or a bubble is open.
-- Setting: `attention_minutes = 60`; 0: she never asks.
+- Setting: `attention_minutes = 0`: she never asks.
 
 ## Alerts (`src/alerts.rs`)
 
@@ -313,6 +344,14 @@ She tells about these in a bubble. Each has its own key, and is taken back when 
 
 She talks through the user's own OpenCode 2 server on this computer.
 
+- **Who she is:** `PERSON` in `chat.rs`, a partner at work. Its hash is kept with the conversation, and a changed one
+  begins a new conversation. It is written when she starts, since a running server takes some seconds to notice.
+- **What she knows:** before each question stands a note in square brackets: the time, the reminders with their numbers, the
+  focus session, and which agents work or wait. It goes wherever the question goes, so it has no names of folders.
+- **What she can do:** the model may end an answer with lines such as `@remind 20m call Ram`, `@forget 3` or `@focus 25`. The
+  `Sieve` takes them out while the answer comes, she obeys them, and the box shows what was really done, or why not.
+  Nothing else can be ordered: reminders and focus sessions are all an answer can change.
+- A question like "remind me in 20 minutes to …" is understood here and never sent.
 - **Safety:** her session can't use any tool. The session and her own agent have two rules: `* * deny`, then
   `read * ask`. The rules are read back before every message; if they aren't there, nothing is sent. Every permission
   or question that comes up is turned down.
@@ -357,7 +396,11 @@ protocol and the measurements are in [VOICE-PLAN.md](VOICE-PLAN.md).
   (`letters.rs`).
 - The helper starts when it is needed and ends after two quiet minutes.
 - Beginning to talk stops an answer that is still coming, and her voice. Text heard while she is busy goes into the line.
-- Answers are read aloud only while the box is open, for `voice_replies`: spoken questions, all, or none.
+- Chat answers are read aloud only while the box is open, for `voice_replies`: spoken questions, all, or none.
+- Talk mode is on when `voice_replies` is `always`. It includes typed questions and action confirmations.
+  Switching it off selects `spoken` unless the config specifies `never`. It never opens the microphone.
+- In Talk mode each `Asked` bubble is read once when it appears, including the status and focus replies.
+  It stays up through playback. Dismissing it stops speech. Other notes stay silent.
 
 ## Night
 

@@ -121,8 +121,12 @@ impl Run {
         let Brain { x, y, area, .. } = self.brain;
         assert!(x >= 0.0 && x <= area.0 && y >= 0.0 && y <= area.1, "{x},{y} in {area:?}");
         let Brain { away, locked, menu, state, .. } = self.brain;
+        if let Some(note) = self.brain.bubble() {
+            assert!(!self.brain.focused || note.rank != Rank::Usual, "{note:?} disturbs");
+        }
         if self.open.is_some() {
-            assert!(!away && !locked && !menu && !self.brain.is_quiet(self.now));
+            let asked = self.brain.bubble().is_some_and(|note| note.rank == Rank::Asked);
+            assert!(!away && !locked && !menu && (asked || !self.brain.is_quiet(self.now)));
             let not_now =
                 [Clip::Walk, Clip::Sit, Clip::Sleep, Clip::Wake, Clip::Sulk].map(State::Clip);
             assert!(state != State::Hidden && !not_now.contains(&state), "{state:?}");
@@ -1978,11 +1982,12 @@ fn everything_at_once() {
                 let waiting = run.brain.waiting.iter().map(|waiting| &waiting.note);
                 waiting.chain(run.brain.bubble()).find(|note| has(note)).cloned()
             };
-            match (rng.between(0.0, 18.0)) as u32 {
+            match (rng.between(0.0, 20.0)) as u32 {
                 0..3 if run.brain.more() < MAX_NOTES - 2 => {
                     let seconds = [None, Some(0.0), Some(1.0), Some(9.0)];
                     let mut new = note(&said.len().to_string(), None);
                     new.seconds = seconds[rng.between(0.0, 4.0) as usize];
+                    new.rank = if rng.chance(0.2) { Rank::Wanted } else { Rank::Usual };
                     if rng.chance(0.3) {
                         new.key = Some("key".into());
                         gone.extend(known(&run, "key").map(|old| (old.text, now)));
@@ -2019,6 +2024,8 @@ fn everything_at_once() {
                 }
                 16 => run.stroke(5),
                 17 => run.act(|brain, _| brain.morning()),
+                18 => run.act(|brain, now| brain.work(on, now)),
+                19 => run.act(|brain, now| brain.focus(on, now)),
                 12 if on => run.click(Button::Left, rng.chance(0.5)),
                 12 => run.send(Event::Up { button: Button::Left, x, y }, false),
                 _ => {
@@ -2038,6 +2045,7 @@ fn everything_at_once() {
         for (_, _, end) in PAUSES {
             run.act(end);
         }
+        run.act(|brain, now| brain.focus(false, now));
         for _ in 0..400 {
             run.run(1.0);
             if let Some(note) = run.brain.bubble().filter(|note| lasting(note)) {
@@ -2062,4 +2070,182 @@ fn everything_at_once() {
             );
         }
     }
+}
+
+/// She has pictures of everything, and there is work.
+fn working(seed: u64) -> Run {
+    let mut run = Run::whole(Settings { attention_seconds: 600.0, ..settings() }, seed);
+    run.run(f64::from(seed as u32) * 3.7);
+    run.act(|brain, now| brain.work(true, now));
+    // She may have a book in her hands, which she puts away in her own time.
+    run.run(70.0);
+    assert!(run.is(Clip::Sitlaptop), "seed {seed}: {:?}", run.seen);
+    run
+}
+
+#[test]
+fn works_along_while_there_is_work() {
+    for seed in 0..20 {
+        let mut run = working(seed);
+        run.seen.clear();
+        run.run(3600.0);
+        let seen = clips(&run);
+        let fits = ["sitlaptop", "sittea", "sit"];
+        assert!(seen.iter().all(|clip| fits.contains(clip)), "seed {seed}: {seen:?}");
+        assert!(seen.contains(&"sittea"), "an hour without tea: {seen:?}");
+        // It is over: soon she is her old self.
+        run.act(|brain, now| brain.work(false, now));
+        run.seen.clear();
+        run.run(120.0);
+        assert!(run.saw(Clip::Idle), "seed {seed}: {:?}", run.seen);
+    }
+}
+
+#[test]
+fn work_comes_before_music_but_not_before_news() {
+    let mut run = working(3);
+    run.music(true);
+    run.run(60.0);
+    assert!(!run.saw(Clip::Listen) && !run.saw(Clip::Headphones));
+    run.seen.clear();
+    run.say(note("done", Some(5.0)));
+    run.run(20.0);
+    assert!(run.saw(Clip::Wave) && run.shown.len() == 1, "{:?}", run.seen);
+    run.run(30.0);
+    assert!(run.is(Clip::Sitlaptop), "back to work: {:?}", run.seen);
+    run.seen.clear();
+    run.act(|brain, now| brain.work(false, now));
+    run.run(60.0);
+    assert!(run.saw(Clip::Headphones) && run.saw(Clip::Listen), "{:?}", run.seen);
+    // And from the music to work.
+    run.act(|brain, now| brain.work(true, now));
+    run.run(40.0);
+    assert!(run.is(Clip::Sitlaptop), "{:?}", run.seen);
+}
+
+#[test]
+fn nobody_has_to_work() {
+    let mut still = Run::with(whole(), Settings { still: true, ..settings() }, 1);
+    // Without pictures of it she does as always.
+    let mut without = Run::new(settings(), 1);
+    for run in [&mut still, &mut without] {
+        run.act(|brain, now| brain.work(true, now));
+        run.run(600.0);
+        assert!(!run.saw(Clip::Sitlaptop));
+    }
+    assert!(clips(&without).contains(&"walk"));
+    // When the user leaves she naps all the same.
+    let mut run = working(5);
+    run.send(Event::Away, false);
+    run.run(60.0);
+    assert!(run.is(Clip::Sleep));
+    run.send(Event::Back, false);
+    run.run(60.0);
+    assert!(run.is(Clip::Sitlaptop));
+}
+
+fn ranked(text: &str, rank: Rank) -> Note {
+    Note { rank, ..note(text, Some(5.0)) }
+}
+
+#[test]
+fn a_focus_session_lets_only_reminders_through() {
+    let mut run = Run::still();
+    run.say(ranked("usual", Rank::Usual));
+    run.run(1.0);
+    run.act(|brain, now| brain.focus(true, now));
+    assert_eq!(run.text(), None, "put away");
+    run.say(ranked("later", Rank::Usual));
+    run.say(ranked("reminder", Rank::Wanted));
+    run.run(3.0);
+    assert_eq!(run.text(), Some("reminder"));
+    run.run(600.0);
+    assert_eq!((run.text(), run.brain.more()), (None, 2));
+    // One that takes the place of a reminder has to wait as well.
+    run.say(Note { rank: Rank::Wanted, ..keyed("first", "key") });
+    run.run(1.0);
+    run.say(keyed("second", "key"));
+    assert_eq!((run.text(), run.brain.more()), (None, 3));
+    run.act(|brain, now| brain.unsay("key", now));
+    run.say(ranked("praise", Rank::Wanted));
+    run.act(|brain, now| brain.focus(false, now));
+    run.shown.clear();
+    run.run(60.0);
+    let told: Vec<&str> = run.shown.iter().map(|shown| shown.0.as_str()).collect();
+    assert_eq!(told, ["praise", "usual", "later"]);
+}
+
+#[test]
+fn only_a_visible_reply_is_read_once_and_waits_for_speech() {
+    let mut run = Run::still();
+    let reply = || Note { key: Some("status".into()), ..ranked("all quiet", Rank::Asked) };
+    run.act(|brain, now| brain.hold(true, now));
+    run.say(reply());
+    assert_eq!(run.brain.unread_reply(), None);
+    run.act(|brain, now| brain.hold(false, now));
+    run.run(0.1);
+    assert_eq!(run.brain.unread_reply(), Some("all quiet"));
+    assert_eq!(run.brain.unread_reply(), None);
+    run.act(|brain, now| brain.converse(Some(Doing::Speaks), now));
+    run.run(8.0);
+    assert_eq!(run.text(), Some("all quiet"));
+    run.act(|brain, now| brain.converse(None, now));
+    run.run(0.1);
+    assert_eq!(run.text(), None);
+    run.say(reply());
+    run.run(1.0);
+    assert_eq!(run.brain.unread_reply(), Some("all quiet"));
+    run.say(reply());
+    assert_eq!(run.brain.unread_reply(), Some("all quiet"));
+    run.act(|brain, now| brain.dismiss(now));
+    for rank in [Rank::Usual, Rank::Wanted] {
+        run.say(ranked("note", rank));
+        run.run(2.0);
+        assert_eq!(run.text(), Some("note"));
+        assert_eq!(run.brain.unread_reply(), None);
+        run.act(|brain, now| brain.dismiss(now));
+    }
+}
+
+#[test]
+fn what_was_asked_for_comes_at_once() {
+    let mut run = Run::still();
+    run.act(|brain, now| brain.quiet(Some(600.0), now));
+    run.say(ranked("usual", Rank::Usual));
+    run.say(ranked("reminder", Rank::Wanted));
+    run.run(5.0);
+    assert_eq!(run.text(), None, "do not disturb means all of them");
+    run.say(ranked("status", Rank::Asked));
+    run.run(1.0);
+    assert_eq!(run.text(), Some("status"));
+    // It is of no use later.
+    run.act(|brain, now| brain.hold(true, now));
+    run.act(|brain, now| brain.hold(false, now));
+    run.run(5.0);
+    assert_eq!((run.text(), run.brain.more()), (None, 2));
+
+    // It goes before one that is open, which comes again.
+    let mut run = Run::still();
+    run.say(ranked("usual", Rank::Usual));
+    run.run(1.0);
+    run.say(ranked("status", Rank::Asked));
+    run.run(2.0);
+    assert_eq!(run.text(), Some("status"));
+    run.run(6.0);
+    assert_eq!(run.text(), Some("usual"));
+}
+
+#[test]
+fn a_reminder_is_never_dropped() {
+    let mut run = Run::still();
+    run.send(Event::Away, false);
+    run.say(ranked("reminder", Rank::Wanted));
+    for count in 0..MAX_NOTES * 2 {
+        run.say(note(&count.to_string(), None));
+    }
+    assert_eq!(run.brain.more(), MAX_NOTES);
+    run.run(3.0 * 24.0 * 3600.0);
+    run.send(Event::Back, false);
+    run.run(5.0);
+    assert_eq!((run.text(), run.brain.more()), (Some("reminder"), 0));
 }

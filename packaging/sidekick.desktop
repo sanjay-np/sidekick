@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Sidekick
-Comment=A small companion who lives along the bottom of the screen
+Comment=A sidekick who lives along the bottom of the screen and works beside you
 Exec=sidekick
 Icon=sidekick
 Terminal=false

@@ -25,9 +25,6 @@ const EAR_SIZE: f64 = 14.0;
 const BAR: f64 = 3.0;
 const BAR_STEP: f64 = 6.0;
 
-const GREY: Color = [122, 114, 130];
-const FIELD: Color = [250, 248, 251];
-
 /// What can be clicked in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Spot {
@@ -98,9 +95,11 @@ impl ChatBox {
     pub fn new(scene: &Scene, text: &mut Text) -> ChatBox {
         let px = |v: f64| (v * scene.scale).round() as i32;
         let width = px(WIDTH.min(scene.area.0 - 2.0 * (MARGIN + PAD)).max(60.0));
-        let small = |color| look(scene.scale, FROM_SIZE, HEAD, color);
-        let empty =
-            |text: &mut Text| text.page("", look(scene.scale, TEXT_SIZE, TEXT_LINE, INK), width);
+        let colors = scene.colors;
+        let (title, new, hint) = Self::labels(scene.scale, width, colors, text);
+        let empty = |text: &mut Text| {
+            text.page("", look(scene.scale, TEXT_SIZE, TEXT_LINE, colors.ink), width)
+        };
         // All but the answer, at its largest.
         let rest =
             HEAD + (QUESTION_LINES + DRAFT_LINES + 1) as f64 * TEXT_LINE + 2.0 * PAD + 3.0 * SPACE;
@@ -109,14 +108,9 @@ impl ChatBox {
             frame: Frame::new(width + 2 * px(PAD), px(100.0), scene),
             width,
             most: most.min(ANSWER_LINES),
-            title: text.draw("Sidekick", small(ROSE), width, 1),
-            new: text.draw("New chat", small(GREY), width, 1),
-            hint: text.draw(
-                "Say something…",
-                look(scene.scale, TEXT_SIZE, TEXT_LINE, FAINT),
-                width,
-                1,
-            ),
+            title,
+            new,
+            hint,
             question: (String::new(), None),
             answer: (String::new(), empty(text)),
             draft: (String::new(), empty(text)),
@@ -127,6 +121,20 @@ impl ChatBox {
             ear: if scene.talk.is_some_and(|(talk, _)| talk.voice) { px(EAR) } else { 0 },
             drawn: None,
         }
+    }
+
+    fn labels(scale: f64, width: i32, colors: &Palette, text: &mut Text) -> (Block, Block, Block) {
+        let small = |color| look(scale, FROM_SIZE, HEAD, color);
+        (
+            text.draw("Sidekick", small(colors.rose), width, 1),
+            text.draw("New chat", small(colors.grey), width, 1),
+            text.draw(
+                "Ask me, or: remind me in 20 min to…",
+                look(scale, TEXT_SIZE, TEXT_LINE, colors.faint),
+                width,
+                1,
+            ),
+        )
     }
 
     pub fn fits(&self, scene: &Scene) -> bool {
@@ -211,25 +219,34 @@ impl ChatBox {
         let scale = self.frame.scale;
         let px = |v: f64| (v * scale).round() as i32;
         let plain = |color| look(scale, TEXT_SIZE, TEXT_LINE, color);
+        let colors = scene.colors;
+        let recolor = self.frame.colors != colors;
+        if recolor {
+            self.frame.colors = colors;
+            (self.title, self.new, self.hint) = Self::labels(scale, self.width, colors, text);
+        }
         let mut fresh = false;
-        if self.question.0 != talk.question {
-            let small = look(scale, FROM_SIZE + 0.5, FROM_LINE, GREY);
+        let changed = self.question.0 != talk.question;
+        if changed || recolor {
+            let small = look(scale, FROM_SIZE + 0.5, FROM_LINE, colors.grey);
             let block = (!talk.question.is_empty())
                 .then(|| text.draw(&talk.question, small, self.width, QUESTION_LINES));
             self.question = (talk.question.clone(), block);
-            self.first = None;
+            if changed {
+                self.first = None;
+            }
             fresh = true;
         }
         if self.answer.0 != talk.answer {
             // Room for the scroll bar is always kept, or all lines would break anew once it comes.
-            let page = text.page(&talk.answer, plain(INK), self.width - px(8.0));
+            let page = text.page(&talk.answer, plain(colors.ink), self.width - px(8.0));
             self.answer = (talk.answer.clone(), page);
             fresh = true;
         }
         let field = self.width - 2 * px(FIELD_X) - self.ear;
         let (typed, caret, unfinished) = talk.line();
         if self.draft.0 != typed {
-            let page = text.page(&typed, plain(INK), field);
+            let page = text.page(&typed, plain(colors.ink), field);
             self.draft = (typed, page);
             fresh = true;
         }
@@ -289,10 +306,11 @@ impl ChatBox {
         let px = |v: f64| (v * scale).round() as i32;
         let (left, line) = (px(PAD), px(TEXT_LINE));
         let mut canvas = Canvas::new(shown.shape.reach().grown(px(SHADOW + 2.0)));
-        canvas.panel(&shown.shape);
+        let colors = self.frame.colors;
+        canvas.panel(&shown.shape, colors);
         let mut y = px(PAD - 4.0);
         if shown.speaking {
-            let small = look(scale, FROM_SIZE, HEAD, ROSE);
+            let small = look(scale, FROM_SIZE, HEAD, colors.rose);
             let title = text.draw("Sidekick is speaking", small, self.width, 1);
             canvas.write(&title, left, y);
         } else {
@@ -304,12 +322,12 @@ impl ChatBox {
             }
             let place = self.spot(spot);
             if shown.hover == Some(spot) {
-                canvas.pill(place, px(7.0), BLUSH);
+                canvas.pill(place, px(7.0), colors.blush);
             }
             if spot == Spot::New {
                 canvas.write(&self.new, place.x + (place.w - self.new.width) / 2, y);
             } else {
-                canvas.cross(place, px(8.0), scale as f32, GREY);
+                canvas.cross(place, px(8.0), scale as f32, colors.grey);
             }
         }
         y += px(HEAD) + px(SPACE);
@@ -320,7 +338,7 @@ impl ChatBox {
         if shown.turn == Turn::Thinking {
             for dot in 0..3 {
                 let size = px(6.0);
-                let color = if i64::from(dot) == shown.dots { ROSE } else { FAINT };
+                let color = if i64::from(dot) == shown.dots { colors.rose } else { colors.faint };
                 let place =
                     Px { x: left + dot * px(12.0), y: y + (px(DOTS) - size) / 2, w: size, h: size };
                 canvas.pill(place, size, color);
@@ -328,7 +346,7 @@ impl ChatBox {
             y += px(DOTS) + px(SPACE);
         }
         if self.seen > 0 {
-            let ink = if shown.turn == Turn::Failed { ROSE } else { INK };
+            let ink = if shown.turn == Turn::Failed { colors.rose } else { colors.ink };
             let look = look(scale, TEXT_SIZE, TEXT_LINE, ink);
             let answer = text.draw_page(&self.answer.1, look, shown.first, self.seen);
             canvas.write(&answer, left, y);
@@ -338,14 +356,14 @@ impl ChatBox {
                 let free = all - self.seen as i32;
                 let at = y + (high - bar) * shown.first as i32 / free;
                 let place = Px { x: left + self.width - px(3.0), y: at, w: px(4.0), h: bar };
-                canvas.pill(place, px(2.0), OUTLINE);
+                canvas.pill(place, px(2.0), colors.outline);
             }
             y += high + px(SPACE);
         }
         let (from, count) = self.typed;
         let field = Px { x: left, y, w: self.width, h: count as i32 * line + 2 * px(FIELD_Y) };
-        canvas.pill(field, px(9.0), if shown.focused { ROSE } else { OUTLINE });
-        canvas.pill(field.grown(-px(1.0).max(1)), px(8.0), FIELD);
+        canvas.pill(field, px(9.0), if shown.focused { colors.rose } else { colors.outline });
+        canvas.pill(field.grown(-px(1.0).max(1)), px(8.0), colors.field);
         let (x, y) = (field.x + px(FIELD_X), field.y + px(FIELD_Y));
         if self.ear > 0 {
             let place = self.spot(Spot::Microphone);
@@ -353,18 +371,18 @@ impl ChatBox {
             let color = if shown.ear == Ear::Open {
                 let side = place.w - px(2.0);
                 let (x, y) = (place.x + (place.w - side) / 2, place.y + (place.h - side) / 2);
-                canvas.pill(Px { x, y, w: side, h: side }, side / 2, ROSE);
-                FIELD
+                canvas.pill(Px { x, y, w: side, h: side }, side / 2, colors.rose);
+                colors.field
             } else if shown.hover == Some(Spot::Microphone) {
-                ROSE
+                colors.rose
             } else {
-                GREY
+                colors.grey
             };
             canvas.microphone(place, (EAR_SIZE * scale) as f32, color);
         }
         if shown.ear != Ear::Off {
             let words = if shown.ear == Ear::Open { "Listening…" } else { "One moment…" };
-            let color = if shown.ear == Ear::Open { ROSE } else { FAINT };
+            let color = if shown.ear == Ear::Open { colors.rose } else { colors.faint };
             let plain = look(scale, TEXT_SIZE, TEXT_LINE, color);
             let words = text.draw(words, plain, self.width, 1);
             canvas.write(&words, x, y);
@@ -376,20 +394,20 @@ impl ChatBox {
                     let h = (*high).max(px(BAR));
                     let x = from + at * px(BAR_STEP);
                     let bar = Px { x, y: y + (line - h) / 2, w: px(BAR), h };
-                    canvas.pill(bar, px(BAR / 2.0), ROSE);
+                    canvas.pill(bar, px(BAR / 2.0), colors.rose);
                 }
             }
             return canvas.part();
         }
         if self.draft.0.is_empty() && shown.missed {
-            let plain = look(scale, TEXT_SIZE, TEXT_LINE, FAINT);
+            let plain = look(scale, TEXT_SIZE, TEXT_LINE, colors.faint);
             let words = text.draw("I didn't hear anything.", plain, self.width - self.ear, 1);
             canvas.write(&words, x + px(4.0), y);
         } else if self.draft.0.is_empty() {
             let caret = if shown.focused { px(4.0) } else { 0 };
             canvas.write(&self.hint, x + caret, y);
         } else {
-            let look = look(scale, TEXT_SIZE, TEXT_LINE, INK);
+            let look = look(scale, TEXT_SIZE, TEXT_LINE, colors.ink);
             canvas.write(&text.draw_page(&self.draft.1, look, from, count), x, y);
         }
         // As everywhere, a line below what isn't finished.
@@ -403,7 +421,7 @@ impl ChatBox {
                     if at == last { right } else { self.width - 2 * px(FIELD_X) - self.ear };
                 let (left, right) = (left.min(right), left.max(right));
                 let (y, h) = (y + (at - from) as i32 * line + line - px(2.0), px(1.0).max(1));
-                canvas.pill(Px { x: x + left, y, w: right - left, h }, 0, ROSE);
+                canvas.pill(Px { x: x + left, y, w: right - left, h }, 0, colors.rose);
             }
         }
         if shown.focused {
@@ -414,7 +432,7 @@ impl ChatBox {
             canvas.pill(
                 Px { x: x + across, y: y + at * line + px(2.0), w: thick, h: line - px(4.0) },
                 0,
-                ROSE,
+                colors.rose,
             );
         }
         canvas.part()

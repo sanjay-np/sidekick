@@ -6,6 +6,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ANSWER = ["You asked", ": ", "%s\n", "This answer has no model behind it."]
+# In pieces, as a model writes it: an order to herself, which the user never sees.
+ORDER = ["Sure!\n@rem", "ind 4s drink", " tea\n"]
 LONG = [f"line {i}\n" for i in range(60)]
 listeners, sessions, numbers = [], {}, itertools.count(1)
 
@@ -72,8 +74,9 @@ def answer(session, question, text):
     tell("inbox.delivered", inboxID=question)
     time.sleep(3 if "slow" in text else 0.8)
     tell("text.started")
-    for piece in LONG if "long" in text else ANSWER:
-        tell("text.delta", delta=piece.replace("%s", text))
+    asked = text.split("]\n\n", 1)[-1]
+    for piece in LONG if "long" in asked else ORDER if "of my tea" in asked else ANSWER:
+        tell("text.delta", delta=piece.replace("%s", asked))
         time.sleep(0.02)
     tell("execution.succeeded")
 

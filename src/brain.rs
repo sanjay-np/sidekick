@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 
 use crate::config::Activity;
 use crate::desktop::{Button, Event};
-use crate::message::{Mood, Note};
+use crate::message::{Mood, Note, Rank};
 use crate::pack::{Body, Clip, Facing, Timing};
 use crate::physics::{Flight, Limits, Strokes, Trail};
 use notes::{Bubble, Waiting};
@@ -66,6 +66,13 @@ const TRIPS: f64 = 0.04;
 const PASTIMES: f64 = 0.4;
 /// How long she stays with it.
 const PASTIME: (f64, f64) = (15.0, 45.0);
+/// How long she works at a stretch while she works along with the user, and how long she drinks her
+/// tea in between. That happens so often.
+const STINT: (f64, f64) = (60.0, 180.0);
+const SIP: (f64, f64) = (12.0, 25.0);
+const SIPS: f64 = 0.3;
+/// How long she stays seated when the work is done: often it goes on soon.
+const WORK_ENDS: (f64, f64) = (8.0, 20.0);
 /// The shortest and longest dance.
 const DANCE: (f64, f64) = (8.0, 20.0);
 
@@ -255,6 +262,10 @@ pub struct Brain {
     /// When the last bubble closed, and until when notes are held.
     closed: f64,
     quiet_until: f64,
+    /// The user focuses: only wanted notes come through.
+    focused: bool,
+    /// The user or a coding agent is at work, and she works along.
+    work: bool,
     music: Music,
     /// When she put her headphones on.
     tuned: f64,
@@ -323,6 +334,8 @@ impl Brain {
             telling: false,
             closed: f64::NEG_INFINITY,
             quiet_until: f64::NEG_INFINITY,
+            focused: false,
+            work: false,
             music: Music { playing: false, since: f64::NEG_INFINITY },
             tuned: now,
             dance_at: f64::INFINITY,
@@ -427,10 +440,17 @@ impl Brain {
         }
     }
 
-    /// What she does in the chat, if anything.
+    fn conversing(&self) -> bool {
+        self.menu
+            || self.doing == Some(Doing::Speaks)
+                && self.bubble().is_some_and(|note| note.rank == Rank::Asked)
+    }
+
+    /// What she does in the chat or while reading a reply.
     pub fn converse(&mut self, doing: Option<Doing>, now: f64) {
         if self.doing != doing {
             self.doing = doing;
+            self.expire_bubble(now);
             self.react(now);
         }
     }
@@ -525,14 +545,18 @@ impl Brain {
         self.react(now);
     }
 
+    fn expire_bubble(&mut self, now: f64) {
+        if self.bubble.as_ref().is_some_and(|bubble| now >= bubble.expires(self.doing)) {
+            self.close(now);
+        }
+    }
+
     /// Brings everything up to `now`.
     pub fn advance(&mut self, now: f64) {
         let time = (now - self.moved).clamp(0.0, 1.0);
         self.moved = now;
         self.drop_old(now);
-        if self.bubble.as_ref().is_some_and(|bubble| now >= bubble.until) {
-            self.close(now);
-        }
+        self.expire_bubble(now);
         match self.state {
             State::Clip(Clip::Idle) if self.press.is_none() => self.bored(now),
             State::Clip(Clip::Sit) if self.press.is_none() => self.lounge(now),
@@ -549,7 +573,7 @@ impl Brain {
                         if !self.tell(true, now) {
                             self.idle(now);
                         }
-                    } else if !self.music.is_on(now) && self.rng.chance(sits) {
+                    } else if self.works() || !self.music.is_on(now) && self.rng.chance(sits) {
                         self.sit(now);
                     } else {
                         self.idle(now);
@@ -624,7 +648,11 @@ impl Brain {
         }
         if let Some(bubble) = &self.bubble {
             // It also shows how many wait, and those can grow too old.
-            next = self.waiting.iter().map(Waiting::end).fold(next.min(bubble.until), f64::min);
+            next = self
+                .waiting
+                .iter()
+                .map(Waiting::end)
+                .fold(next.min(bubble.expires(self.doing)), f64::min);
         }
         let pastime = self.clip().is_pastime() && self.leave == f64::INFINITY;
         let tell = if self.is_free() || pastime { self.tell_at() } else { None };
@@ -734,8 +762,8 @@ impl Brain {
         let (low, high) = if self.night { (180.0, 600.0) } else { (15.0, 50.0) };
         self.sat = now;
         self.seated = now + self.rng.between(low, high);
-        self.plan_big(self.seated);
-        self.idle_hands = self.rng.chance(PASTIMES);
+        self.plan_big(if self.works() { now } else { self.seated });
+        self.idle_hands = self.rng.chance(PASTIMES) || self.works();
         if self.owns(Clip::Sitdown) {
             self.play(Clip::Sitdown, now);
         } else {
@@ -760,15 +788,15 @@ impl Brain {
         }
     }
 
-    /// When she has sat long enough. She doesn't get up under an open menu.
+    /// When she has sat long enough. She doesn't get up under an open menu, nor while she works.
     fn rise_due(&self) -> f64 {
-        if self.menu { f64::INFINITY } else { self.loop_end(self.seated) }
+        if self.menu || self.works() { f64::INFINITY } else { self.loop_end(self.seated) }
     }
 
     /// When to put the headphones on, if she may: they start from the first picture of `idle`. She
-    /// gets up for music, but not under an open menu.
+    /// gets up for music, but not under an open menu. Work comes first.
     fn headphones_due(&self) -> f64 {
-        if !self.music.playing || self.press.is_some() {
+        if !self.music.playing || self.press.is_some() || self.works() {
             return f64::INFINITY;
         }
         match self.state {
@@ -786,7 +814,7 @@ impl Brain {
         let start = if now - self.until < 0.1 { self.until } else { now };
         let dancing = self.state == State::Clip(Clip::Dance);
         let may_dance = !(self.settings.still || self.night || self.menu || self.bubble.is_some());
-        if !self.music.is_on(now) {
+        if !self.music.is_on(now) || self.works() {
             self.play(Clip::Headphones, now);
             self.backwards = true;
         } else if dancing && may_dance && start < self.dance_until - 1e-6 {
@@ -870,10 +898,11 @@ impl Brain {
             }
             return true;
         }
-        if let Some(doing) = self.doing.filter(|_| self.menu && self.press.is_none()) {
+        if let Some(doing) = self.doing.filter(|_| self.conversing() && self.press.is_none()) {
             let [standing, seated] = doing.clips();
             let clip = match self.state {
                 State::Clip(Clip::Idle) => Some(standing),
+                State::Clip(Clip::Wave) if !self.menu => Some(standing),
                 State::Clip(Clip::Sit) => Some(seated),
                 _ => None,
             };
@@ -925,7 +954,7 @@ impl Brain {
                 let talks = [Doing::Listens, Doing::Thinks, Doing::Speaks]
                     .into_iter()
                     .find(|doing| doing.clips().contains(&clip));
-                talks.is_none() || talks == self.doing && self.menu && !self.locked
+                talks.is_none() || talks == self.doing && self.conversing() && !self.locked
             }
             _ => true,
         }

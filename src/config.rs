@@ -33,6 +33,7 @@ struct File {
     music: Option<bool>,
     music_ignore: Vec<String>,
     attention_minutes: Option<f64>,
+    break_minutes: Option<f64>,
     battery: Option<bool>,
     disk: Option<bool>,
     github: Option<bool>,
@@ -45,7 +46,7 @@ struct File {
     voice_language: Option<String>,
 }
 
-const KEYS: [&str; 21] = [
+const KEYS: [&str; 22] = [
     "height",
     "activity",
     "nap_after_seconds",
@@ -57,6 +58,7 @@ const KEYS: [&str; 21] = [
     "music",
     "music_ignore",
     "attention_minutes",
+    "break_minutes",
     "battery",
     "disk",
     "github",
@@ -89,6 +91,17 @@ pub enum Replies {
     Spoken,
     Always,
     Never,
+}
+
+impl Replies {
+    /// Talk mode is a shortcut for "always" in the existing voice preference.
+    pub fn toggle_talk_mode(self, configured: Replies) -> Replies {
+        match self {
+            Replies::Never | Replies::Spoken => Replies::Always,
+            Replies::Always if configured == Replies::Never => Replies::Never,
+            Replies::Always => Replies::Spoken,
+        }
+    }
 }
 
 /// The quiet hours, in minutes after midnight. They may run past midnight.
@@ -157,6 +170,8 @@ pub struct Config {
     pub music_ignore: Vec<String>,
     /// How long she does without attention. 0: for ever.
     pub attention_minutes: f64,
+    /// How long the user is at it before she suggests a break. 0: she never does.
+    pub break_minutes: f64,
     /// What she warns of.
     pub battery: bool,
     pub disk: bool,
@@ -178,7 +193,7 @@ pub struct Config {
 }
 
 pub const HELP: &str = "\
-A small companion who lives along the bottom of the screen.
+A sidekick who lives along the bottom of the screen and works beside you.
 
 Usage: sidekick [OPTIONS]
        sidekick COMMAND       talk to the one that is running
@@ -199,6 +214,12 @@ Commands:
   say [--from NAME] [--key KEY] [--for SECONDS] [--mood glad|sad] TEXT...
                        she shows the text in a bubble; - reads it from stdin
   unsay KEY            take the note with that key back
+  remind WHEN TEXT...  have her remind you: 20m, 1h30m, 15:30, tomorrow 9:00
+  reminders            list them; forget NUMBER takes one back
+  focus [MINUTES] [WHAT...]
+                       she holds her notes and works along (default 25 minutes);
+                       focus end ends it sooner
+  status               she tells what is going on
   hide, show           send her away, call her back
   quiet [MINUTES|off]  hold notes for a while (default 60)
   chat [new]           open or close her chat box, or begin a new conversation
@@ -207,12 +228,13 @@ Commands:
   voice install|remove|status
                        what she needs to listen and speak, on this computer
   quit                 close her
-  hook opencode|claude for the coding agents' own hooks, see the README
+  hook claude|codex|opencode
+                       for the coding agents' own hooks, see the README
 
-Click her head to pet her, drag to carry or throw her, right-click for her menu.
+Double-click her to talk to her, right-click for her menu, drag to carry her.
 Settings: ~/.config/sidekick/config.toml (height, activity, nap_after_seconds,
 hide_minutes, night, agent_after_seconds, font, music, music_ignore,
-attention_minutes, battery, disk, github, chat, chat_model,
+attention_minutes, break_minutes, battery, disk, github, chat, chat_model,
 voice, voice_name, voice_pitch, voice_replies, voice_language, pack).
 ";
 
@@ -276,7 +298,9 @@ impl Config {
             font: file.font.unwrap_or_else(|| "Google Sans".into()),
             music: file.music.unwrap_or(true),
             music_ignore: file.music_ignore,
-            attention_minutes: file.attention_minutes.unwrap_or(60.0),
+            // She is there for the user, not the other way round.
+            attention_minutes: file.attention_minutes.unwrap_or(0.0),
+            break_minutes: file.break_minutes.unwrap_or(90.0),
             battery: file.battery.unwrap_or(true),
             disk: file.disk.unwrap_or(true),
             // It uses the network and the user's login.
@@ -367,6 +391,7 @@ impl Config {
             ("hide_minutes", config.hide_minutes, 0.0, 1e6),
             ("agent_after_seconds", config.agent_after, 0.0, 1e6),
             ("attention_minutes", config.attention_minutes, 0.0, 1e6),
+            ("break_minutes", config.break_minutes, 0.0, 1e6),
             ("voice_name", f64::from(config.voice_name), 1.0, 5.0),
             ("voice_pitch", config.voice_pitch, -6.0, 6.0),
         ];
@@ -463,11 +488,11 @@ mod tests {
     fn warnings_are_on_but_for_those_that_use_the_network() {
         let config = build("", &[]).unwrap();
         assert!(config.battery && config.disk && !config.github);
-        assert_eq!(config.attention_minutes, 60.0);
-        let text = "battery = false\ndisk = false\ngithub = true\nattention_minutes = 0";
+        assert_eq!((config.attention_minutes, config.break_minutes), (0.0, 90.0));
+        let text = "battery = false\ndisk = false\ngithub = true\nattention_minutes = 45\nbreak_minutes = 0";
         let config = build(text, &[]).unwrap();
         assert!(!config.battery && !config.disk && config.github);
-        assert_eq!(config.attention_minutes, 0.0);
+        assert_eq!((config.attention_minutes, config.break_minutes), (45.0, 0.0));
         assert!(parse_file(text).unwrap().1.is_empty());
         assert!(build("attention_minutes = -1", &[]).is_err());
     }

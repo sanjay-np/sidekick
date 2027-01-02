@@ -11,7 +11,11 @@ pub(super) struct Waiting {
 impl Waiting {
     /// When it is too old to be told.
     pub(super) fn end(&self) -> f64 {
-        self.since + if lasting(&self.note) { LASTING_WAIT } else { NOTE_WAIT }
+        match self.note.rank {
+            Rank::Wanted => f64::INFINITY,
+            _ if lasting(&self.note) => self.since + LASTING_WAIT,
+            _ => self.since + NOTE_WAIT,
+        }
     }
 }
 
@@ -19,6 +23,7 @@ impl Waiting {
 pub(super) struct Bubble {
     pub(super) note: Note,
     pub(super) until: f64,
+    read: bool,
 }
 
 impl Bubble {
@@ -29,7 +34,12 @@ impl Bubble {
             // As long as it takes to read.
             None => (4.0 + 0.06 * note.text.chars().count() as f64).clamp(6.0, 20.0),
         };
-        Bubble { note, until: now + time }
+        Bubble { note, until: now + time, read: false }
+    }
+
+    /// A long spoken answer stays on screen until she finishes or the user dismisses it.
+    pub(super) fn expires(&self, doing: Option<Doing>) -> f64 {
+        if self.read && doing == Some(Doing::Speaks) { f64::INFINITY } else { self.until }
     }
 }
 
@@ -42,17 +52,60 @@ impl Brain {
     /// Something to tell the user, as soon as nothing is in the way.
     pub fn say(&mut self, note: Note, now: f64) {
         let same = |old: &Note| note.key.is_some() && old.key == note.key;
+        if self.held(&note) > now && self.bubble().is_some_and(same) {
+            // It replaces what is shown, but has to wait itself.
+            self.close(now);
+        }
         if let Some(bubble) = self.bubble.as_mut().filter(|bubble| same(&bubble.note)) {
             *bubble = Bubble::new(note, now);
+        } else if note.rank == Rank::Asked {
+            self.waiting.retain(|old| !same(&old.note));
+            // What is shown can be read again later.
+            self.put_away(now);
+            self.closed = f64::NEG_INFINITY;
+            self.waiting.push_front(Waiting { note, since: now });
         } else if let Some(old) = self.waiting.iter_mut().find(|old| same(&old.note)) {
             *old = Waiting { note, since: now };
         } else {
             self.waiting.push_back(Waiting { note, since: now });
             if self.waiting.len() + usize::from(self.bubble.is_some()) > MAX_NOTES {
-                self.waiting.pop_front();
+                let usual = |old: &Waiting| old.note.rank != Rank::Wanted;
+                let oldest = self.waiting.iter().position(usual).unwrap_or(0);
+                self.waiting.remove(oldest);
             }
         }
         self.react(now);
+    }
+
+    /// The user focuses, or not any more: meanwhile only wanted notes are told.
+    pub fn focus(&mut self, on: bool, now: f64) {
+        if self.focused == on {
+            return;
+        }
+        self.focused = on;
+        if on && self.bubble().is_some_and(|note| note.rank == Rank::Usual) {
+            self.put_away(now);
+        }
+        self.noticed(now);
+        self.react(now);
+    }
+
+    /// Until when such a note is held.
+    fn held(&self, note: &Note) -> f64 {
+        match note.rank {
+            Rank::Usual if self.focused => f64::INFINITY,
+            Rank::Asked => f64::NEG_INFINITY,
+            _ => self.quiet_until,
+        }
+    }
+
+    /// The next note that isn't held, and until when it has to wait.
+    fn next_up(&self) -> Option<(usize, f64)> {
+        let notes = self.waiting.iter().map(|waiting| &waiting.note);
+        let waiting = notes.enumerate().map(|(at, note)| (at, self.held(note), note.rank));
+        // Of those that can be told at the same time, what is wanted most, and then the oldest.
+        let next = waiting.min_by(|a, b| a.1.total_cmp(&b.1).then(b.2.cmp(&a.2)));
+        next.map(|(at, until, _)| (at, until)).filter(|(_, until)| *until < f64::INFINITY)
     }
 
     /// Takes a note back, shown or waiting.
@@ -66,6 +119,17 @@ impl Brain {
     /// The note whose bubble is open.
     pub fn bubble(&self) -> Option<&Note> {
         self.bubble.as_ref().map(|bubble| &bubble.note)
+    }
+
+    /// Only a direct answer can be read aloud, once per showing, even if it replaces
+    /// identical text. Ordinary notifications and reminders stay silent.
+    pub fn unread_reply(&mut self) -> Option<&str> {
+        let bubble = self.bubble.as_mut()?;
+        if bubble.note.rank != Rank::Asked || bubble.read {
+            return None;
+        }
+        bubble.read = true;
+        Some(&bubble.note.text)
     }
 
     /// How many notes wait behind it.
@@ -98,13 +162,10 @@ impl Brain {
     /// When the next note may be told. None if there is none, or something other than time is in
     /// the way. What she is doing herself is not looked at.
     pub(super) fn tell_at(&self) -> Option<f64> {
-        let blocked = self.bubble.is_some()
-            || self.away
-            || self.locked
-            || self.menu
-            || self.press.is_some()
-            || self.waiting.is_empty();
-        (!blocked).then(|| self.quiet_until.max(self.closed + NOTE_PAUSE))
+        let blocked =
+            self.bubble.is_some() || self.away || self.locked || self.menu || self.press.is_some();
+        let (_, until) = self.next_up().filter(|_| !blocked)?;
+        Some(until.max(self.closed + NOTE_PAUSE))
     }
 
     /// Opens the next bubble, or walks to a better place first. False if it can't be told now.
@@ -118,7 +179,7 @@ impl Brain {
         let place = self.x + (middle - self.x).clamp(-far, far);
         let here = arrived || self.settings.still || now - self.closed < NOTE_HERE;
         if here || place == self.x {
-            let next = self.waiting.pop_front();
+            let next = self.next_up().and_then(|(next, _)| self.waiting.remove(next));
             let mood = next.as_ref().map_or(Mood::Plain, |next| next.note.mood);
             self.bubble = next.map(|next| Bubble::new(next.note, now));
             let clip = match mood {
@@ -140,10 +201,13 @@ impl Brain {
         self.habit_at = self.habit_at.max(now + NOTE_HERE);
     }
 
-    /// Closes the bubble but keeps its note: it will be shown again, for its full time.
+    /// Closes the bubble but keeps its note: it will be shown again, for its full time. The answer to
+    /// a question of a moment ago is of no use later.
     pub(super) fn put_away(&mut self, now: f64) {
         if let Some(Bubble { note, .. }) = self.bubble.take() {
-            self.waiting.push_front(Waiting { note, since: now });
+            if note.rank != Rank::Asked {
+                self.waiting.push_front(Waiting { note, since: now });
+            }
             self.close(now);
         }
     }

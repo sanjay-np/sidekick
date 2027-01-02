@@ -4,47 +4,47 @@
   <img src="docs/images/hello.webp" width="260" alt="She waves, hops, puts on headphones and dances">
 </p>
 
-A small chibi companion who lives along the bottom of your screen. She looks around, strolls, sits
-down, naps while you're away, waves when you come back and listens to your music with you. Works on
-Linux, on Wayland and X11, with no particular desktop needed.
+A sidekick who lives along the bottom of your screen and works beside you. She reminds you of things, holds
+your notes while you focus, tells you when a coding agent needs you or a build is done, and thinks along when
+you talk to her. While you or your agents work she sits down with her laptop. Works on Linux, on Wayland and
+X11, with no particular desktop needed.
 
 She is **Unity-chan**, © Unity Technologies Japan/UCL. This is an unofficial fan project: it is not
 made, sold or endorsed by Unity Technologies Japan.
 
-## Playing with her
+The menu, settings, chat and speech bubbles follow your desktop’s light or dark mode, even while open.
+If the desktop Settings portal has no preference or is unavailable, Sidekick uses light mode.
 
-<p align="center">
-  <img src="docs/images/poses.webp" alt="Petted, carried, dancing to music, reading, drinking tea, at a tiny laptop, annoyed and asleep">
-</p>
+## Working with her
 
 | Do this | She does this |
 |---|---|
-| Click her head | hops happily |
-| Stroke her head with the pointer, without clicking | leans into it for as long as you go on |
-| Click her several times quickly | gets annoyed |
-| Drag her, let go or throw her | dangles, falls, lands |
-| Shake her or throw her hard | is dizzy for a moment |
-| Right-click her | opens her menu: talk (if the chat is on), hide, do not disturb, size, settings, quit |
-| Double-click her body | opens the chat, if it is switched on |
-| Leave for 10 minutes, or lock the screen | nods off; wakes and waves when you return |
-| Play music or a video | puts headphones on, listens, dances now and then |
-| Ignore her for an hour | waves twice, then sulks until you pet her or play music |
-
-In between she stretches, yawns, sees to her hair, rocks on her heels, or sits down and hums.
-Sitting, she may take a book, a cup of tea or a tiny laptop. Once in a while she sneezes, or stumbles
-on a stroll.
-
-In the morning she stretches and waves hello. At night she strolls less, sits more, yawns more, naps
-sooner, and waves with her eyes half shut. Clicks beside her go to whatever is behind.
-
-For the music she asks your media players (MPRIS) only whether they play, never what.
+| Double-click her body | opens the chat, if it is [switched on](#talk-to-her) |
+| Right-click her | opens her menu |
+| Choose "What's going on?" | tells which agents work or wait for you, what you focus on and what comes next |
+| Choose "Remind me…", or write "remind me in 20 minutes to call Ram" in the chat | reminds you |
+| Choose "Focus for 25 minutes" | holds her notes and works along until the time is up |
 
 <p>
-  <img src="docs/images/menu.png" width="400" alt="Her menu: talk to me, hide for 1 hour, do not disturb for 1 hour, size, settings, quit">
-  <img src="docs/images/settings.png" width="400" alt="Its settings: activity, listen to music, ask for attention, read answers aloud, back">
+  <img src="docs/images/menu.png" width="400" alt="Her menu: talk to me, talk mode, what's going on, remind me, focus for 25 minutes, hide for 1 hour, do not disturb for 1 hour, size, settings, quit">
+  <img src="docs/images/settings.png" width="400" alt="Its settings: activity, listen to music, suggest breaks, ask for attention, read answers aloud, back">
 </p>
 
-On a touchscreen, tap instead of clicking, drag her with a finger, and hold still on her for the menu.
+The same from a terminal or a script:
+
+| Command | |
+|---|---|
+| `sidekick remind 20m call Ram` | also `1h30m`, `15:30`, `3pm`, `tomorrow 9:00` or `2027-01-04 9:00` |
+| `sidekick reminders`, `sidekick forget 3` | lists them with their numbers; takes number 3 back |
+| `sidekick focus 50 the report` | 25 minutes if you don't say how long; `sidekick focus end` ends it sooner |
+| `sidekick status` | the same as "What's going on?" |
+
+- **Reminders** stay until you click them away, also if you were gone or she was restarted in between. If she is
+  hidden she comes back for one. "Do not disturb" holds them too; a focus session doesn't. Each comes once.
+- **Focus:** everything else waits until the end, such as news from your coding agents.
+- **Breaks:** when you have been at it for 90 minutes she suggests one. `break_minutes` changes that.
+- She keeps all this on your computer, in `~/.local/state/sidekick/errands.json`. With the chat on, the model is told
+  your reminders along with each question; see [Talk to her](#talk-to-her).
 
 ## Let her tell you things
 
@@ -84,6 +84,15 @@ She can tell you when a coding agent needs your OK, and when a turn of more than
 cheers if it finished and hangs her head if it stopped with an error.
 She learns only what happened, the session's id and the name of the project's folder, never what was
 typed, answered or run.
+
+**Codex** — For local sessions, copy [codex-hooks.json](packaging/codex-hooks.json) to
+`~/.codex/hooks.json` (or `$CODEX_HOME/hooks.json`). If that file exists, append the groups under
+each event in `hooks` to the corresponding lists. Open `/hooks` in the Codex CLI to review and
+trust the six Sidekick commands. They use `~/.local/bin/sidekick`.
+
+She follows the turn, tells you when Codex requests approval, and clears the request after a tool
+runs or the turn ends. An interruption or session exit clears the activity without a completion alert.
+You still make all approval decisions in Codex. See the [Codex hook guide](https://developers.openai.com/codex/hooks/).
 
 **OpenCode 2:** copy the plugin and restart OpenCode.
 
@@ -129,11 +138,16 @@ Mod+S repeat=false { spawn "/home/YOU/.local/bin/sidekick" "chat"; }
 | Up, Down, Page Up, Page Down, the wheel | scroll the answer |
 | Ctrl+V, Shift+Insert | paste text |
 
+Ask her to remind you, to take a reminder back or to start a focus session, in your own words: she does it and
+shows what she did. With every question the model is told the time, your reminders, your focus session, and
+which coding agents work or wait and for how long, but not the names of your projects. A plain "remind me in 20 minutes
+to …" she understands by herself, and the model never sees that sentence.
+
 While she looks for an answer she has a hand at her chin. If you close the box early, she tells you the
 answer in a bubble; click it to get back. `sidekick ask TEXT` asks from a terminal or a script, and
 `sidekick chat new` begins a new conversation.
 
-She can only talk: in her conversations every tool is denied but reading, which has to ask her first, and she
+Beyond that she can only talk: in her conversations every tool of OpenCode is denied but reading, which has to ask her first, and she
 always says no. (OpenCode's free models refuse a conversation without it.) She checks these rules before each
 message. She can't read your files, run commands or see your screen. The conversation is kept by OpenCode
 like any other of yours, under the folder `~/.local/share/sidekick/chat`.
@@ -161,8 +175,12 @@ Mod+Shift+S repeat=false { spawn "/home/YOU/.local/bin/sidekick" "talk"; }
 - Speak when the box says "Listening…"; she cups her ear. When you pause, she sends it; the same key or
   Enter sends it sooner, and Escape forgets it. The microphone in the box does the same as the key.
 - The microphone is open only while the box shows it. If it is muted, she tells you instead of listening.
-- She reads her answers aloud if you spoke the question, and her mouth moves along. Escape stops her voice,
-  and so does closing the box.
+- Right-click her and switch **Talk mode** on to hear every chat reply, even when you type. This sets
+  **Settings → Read answers aloud** to **always**. She remembers the choice across restarts.
+- Talk mode also reads “What's going on?” and focus confirmations aloud. Click the bubble to stop her.
+  Reminders and incoming notifications stay silent.
+- With Talk mode off she normally speaks only when you ask by voice. Choose **never** in Settings for silence.
+- The microphone stays off until you open it. Escape stops her voice, and so does closing the box.
 - `voice_name` chooses one of five voices and `voice_pitch` raises it by so many half tones.
 
 A helper process does the work. It needs up to 600 MB of memory for English, and is gone after two quiet minutes.
@@ -185,6 +203,36 @@ The others weren't measured: `ar` Arabic, `bg` Bulgarian, `cs` Czech, `da` Danis
 `lv` Latvian, `nl` Dutch, `pl` Polish, `pt` Portuguese, `ro` Romanian, `ru` Russian, `sk` Slovak, `sl` Slovenian,
 `sv` Swedish, `tr` Turkish, `uk` Ukrainian, `vi` Vietnamese. The measured ones are `en`, `es`, `de`, `hi` and `ne`.
 She reads Nepali aloud with a Hindi pronunciation.
+
+## And when there is nothing to do
+
+<p align="center">
+  <img src="docs/images/poses.webp" alt="Petted, carried, dancing to music, reading, drinking tea, at a tiny laptop, annoyed and asleep">
+</p>
+
+| Do this | She does this |
+|---|---|
+| Click her head | hops happily |
+| Stroke her head with the pointer, without clicking | leans into it for as long as you go on |
+| Click her several times quickly | gets annoyed |
+| Drag her, let go or throw her | dangles, falls, lands |
+| Shake her or throw her hard | is dizzy for a moment |
+| Leave for 10 minutes, or lock the screen | nods off; wakes and waves when you return |
+| Play music or a video | puts headphones on, listens, dances now and then |
+
+In between she stretches, yawns, sees to her hair, rocks on her heels, or sits down and hums.
+Sitting, she may take a book, a cup of tea or a tiny laptop. Once in a while she sneezes, or stumbles
+on a stroll.
+
+She doesn't ask for attention by herself. If you want her to, switch on "Ask for attention" in her settings: then she waves
+when you have ignored her for an hour, and sulks until you pet her or play music.
+
+In the morning she stretches and waves hello. At night she strolls less, sits more, yawns more, naps
+sooner, and waves with her eyes half shut. Clicks beside her go to whatever is behind.
+
+For the music she asks your media players (MPRIS) only whether they play, never what.
+
+On a touchscreen, tap instead of clicking, drag her with a finger, and hold still on her for the menu.
 
 ## Install
 
@@ -239,7 +287,8 @@ agent_after_seconds = 30
 font = "Google Sans"     # for bubble and menu; the system's own if it isn't installed
 music = true             # listen along when a media player plays
 music_ignore = []        # players that don't count, such as ["firefox"]
-attention_minutes = 60   # without a click for so long, she asks for attention; 0: never
+break_minutes = 90       # at it for so long, she suggests a break; 0: never
+attention_minutes = 0    # without a click for so long, she asks for attention; 0: never
 battery = true           # warn at 20 % and 10 %
 disk = true              # warn when a disk is nearly full
 github = false           # tell when a workflow run of yours failed; see Warnings above
@@ -253,8 +302,8 @@ voice_language = "en"    # what she listens to and speaks; see Talk aloud above
 pack = "/path/to/another/character"
 ```
 
-Her menu can change `height`, and under Settings `activity`, `music`, whether she asks for attention, and
-`voice_replies`. What you choose there is remembered in `~/.local/state/sidekick`, and counts until you change the
+Her menu can change `height`, and under Settings `activity`, `music`, whether she suggests breaks and asks for
+attention, and `voice_replies`. What you choose there is remembered in `~/.local/state/sidekick`, and counts until you change the
 same setting here.
 
 `sidekick --help` lists the command line options.

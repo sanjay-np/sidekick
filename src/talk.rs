@@ -317,7 +317,12 @@ impl Talk {
                 }
                 return false;
             }
-            Words::Done => self.turn = Turn::Done,
+            // The main loop obeys it, and then calls `did`.
+            Words::Order(..) => return false,
+            Words::Done => {
+                self.turn = Turn::Done;
+                self.answer.truncate(self.answer.trim_end().len());
+            }
             Words::Stopped => {
                 self.turn = Turn::Done;
                 if !self.answer.is_empty() {
@@ -330,6 +335,30 @@ impl Talk {
             }
         }
         true
+    }
+
+    /// Writes the beginning of a question for the user to finish, if nothing is there yet.
+    pub fn begin(&mut self, text: &str) {
+        if self.draft.text.is_empty() {
+            self.draft = Draft { text: text.to_owned(), caret: text.len() };
+        }
+    }
+
+    /// Shows that she did something, in a line of its own in her answer.
+    pub fn did(&mut self, what: &str) {
+        self.turn = Turn::Answering;
+        self.answer.truncate(self.answer.trim_end().len());
+        if !self.answer.is_empty() {
+            self.answer.push('\n');
+        }
+        self.answer.push_str(what);
+        self.answer.push('\n');
+    }
+
+    /// The same for a question that she could answer herself, without the model.
+    pub fn did_at_once(&mut self, what: &str) {
+        self.did(what);
+        self.hear(self.number, Words::Done);
     }
 
     pub fn key(&mut self, key: Key, now: f64) -> Wish {
@@ -554,6 +583,21 @@ mod tests {
         assert!(!talk.hear(1, Words::Done), "only once");
         assert_eq!(talk.key(Key::Escape, 0.0), Wish::Close);
         assert_eq!(talk.draft.text, "x", "the draft stays");
+    }
+
+    #[test]
+    fn shows_what_she_did() {
+        let mut talk = typed("remind me");
+        talk.key(Key::Enter, 0.0);
+        talk.hear(1, Words::Piece("Sure!\n\n".into()));
+        assert!(!talk.hear(1, Words::Order("remind".into(), "20m tea".into())));
+        talk.did("Reminder: 15:30 tea");
+        talk.hear(1, Words::Piece("\nWhat else?".into()));
+        assert!(talk.hear(1, Words::Done));
+        assert_eq!(talk.answer, "Sure!\nReminder: 15:30 tea\n\nWhat else?");
+        talk.ask("remind me in 5m to eat", 0.0);
+        talk.did_at_once("Reminder: 15:10 eat");
+        assert_eq!((talk.turn, talk.answer.as_str()), (Turn::Done, "Reminder: 15:10 eat"));
     }
 
     #[test]

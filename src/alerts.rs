@@ -73,7 +73,7 @@ fn look_after(post: &Post, battery: bool, disk: bool) {
 fn warning(key: &str, from: &str, text: String, stays: bool) -> Request {
     let seconds = stays.then_some(0.0);
     let (from, key) = (Some(from.into()), Some(key.into()));
-    Request::Say(Note { text, from, key, seconds, mood: Mood::Plain })
+    Request::Say(Note { text, from, key, seconds, ..Note::default() })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -318,8 +318,8 @@ fn run_note(run: &Run) -> Note {
         text: control::clean(&run.title, MAX_TEXT),
         from: Some(control::name(&run.name)),
         key: Some(control::name(&format!("github:{}", run.repo))),
-        seconds: None,
         mood: Mood::Sad,
+        ..Note::default()
     }
 }
 

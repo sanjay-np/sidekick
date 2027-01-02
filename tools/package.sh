@@ -29,7 +29,7 @@ tools/release.sh
 cp "${CARGO_TARGET_DIR:-target}/release/sidekick" packaging/install.sh LICENSE README.md "$stage/$name/"
 cp -R assets/unity-chan "$stage/$name/assets/"
 cp -R docs/images docs/CONTRACT.md "$stage/$name/docs/"
-cp -R packaging/{icons,sidekick.desktop,claude-hooks.json,opencode-sidekick.js} "$stage/$name/packaging/"
+cp -R packaging/{icons,sidekick.desktop,claude-hooks.json,codex-hooks.json,opencode-sidekick.js} "$stage/$name/packaging/"
 "$stage/$name/sidekick" --check "$stage/$name/assets/unity-chan"
 chmod -R u=rwX,go=rX "$stage/$name"
 tar -C "$stage" --sort=name --owner=0 --group=0 --numeric-owner --mtime="@${SOURCE_DATE_EPOCH:-$(date +%s)}" \

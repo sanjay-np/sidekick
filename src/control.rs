@@ -15,6 +15,8 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use serde::{Deserialize, Serialize};
 
 use crate::chat::MAX_QUESTION;
+use crate::clock;
+use crate::errands::{self, Errand};
 use crate::hook::{self, Report, Turns};
 use crate::message::{MAX_NAME, MAX_TEXT, Mood, Note, Post, Request};
 
@@ -34,6 +36,15 @@ Tell a running Sidekick something:
                          show a note (`-` reads it from stdin, `--for 0` keeps
                          it until it is clicked, `--` ends the options)
   sidekick unsay KEY     take the note with this key back
+  sidekick remind WHEN TEXT...
+                         have her remind you: 20m, 1h30m, 15:30, tomorrow 9:00
+                         or 2027-01-04 9:00
+  sidekick reminders     list them with their numbers
+  sidekick forget NUMBER take a reminder back
+  sidekick focus [MINUTES] [WHAT...]
+                         she holds her notes and works along, for 25 minutes if
+                         not told otherwise; `focus end` ends it sooner
+  sidekick status        she tells what is going on
   sidekick hide
   sidekick show
   sidekick quiet [MINUTES|off]
@@ -42,7 +53,7 @@ Tell a running Sidekick something:
   sidekick ask TEXT...   ask her something (`-` reads it from stdin)
   sidekick talk          speak to her; once more sends what you said
   sidekick quit
-  sidekick hook claude|opencode
+  sidekick hook claude|codex|opencode
                          for the hooks of coding agents
 ";
 
@@ -68,6 +79,10 @@ enum Command {
     NewChat,
     Ask,
     Talk,
+    Remind,
+    Forget,
+    Focus,
+    Status,
     Quit,
     /// From a coding agent's hook.
     Agent,
@@ -91,7 +106,25 @@ struct Line {
     report: Option<Report>,
 }
 
+impl Command {
+    /// What the errand is called that it gives her, if it does.
+    fn verb(self) -> Option<&'static str> {
+        match self {
+            Command::Remind => Some("remind"),
+            Command::Forget => Some("forget"),
+            Command::Focus => Some("focus"),
+            _ => None,
+        }
+    }
+}
+
 impl Line {
+    /// What she is to do for the user.
+    fn errand(&self, now: i64) -> Result<Errand> {
+        let verb = self.cmd.verb().context("that is no errand")?;
+        Errand::parse(verb, self.text.as_deref().unwrap_or_default(), now)
+    }
+
     fn new(cmd: Command) -> Line {
         Line { cmd, text: None, from: None, key: None, seconds: None, mood: None, report: None }
     }
@@ -110,6 +143,8 @@ impl Line {
         }
         match self.cmd {
             Command::Say | Command::Ask if self.text.is_none() => bail!("text is empty"),
+            // Complains if it can't be understood.
+            cmd if cmd.verb().is_some() => drop(self.errand(clock::now())?),
             Command::Unsay if self.key.is_none() => bail!("key is empty"),
             Command::Agent if self.report.is_none() => bail!("report is missing"),
             _ => {}
@@ -160,6 +195,12 @@ pub fn cli(args: &[String]) -> Option<ExitCode> {
         "chat" => Command::Chat,
         "ask" => Command::Ask,
         "talk" => Command::Talk,
+        "remind" if rest.is_empty() => return Some(list()),
+        "reminders" => return Some(list()),
+        "remind" => Command::Remind,
+        "forget" => Command::Forget,
+        "focus" => Command::Focus,
+        "status" => Command::Status,
         "quit" => Command::Quit,
         "hook" => return Some(hook::run(rest)),
         _ => return None,
@@ -175,8 +216,19 @@ pub fn cli(args: &[String]) -> Option<ExitCode> {
             return Some(ExitCode::from(2));
         }
     };
-    Some(match reach(false).and_then(|stream| ask(stream, &line)) {
-        Ok(Answer { ok: true, .. }) => ExitCode::SUCCESS,
+    let now = clock::now();
+    let errand = line.errand(now).ok();
+    let sent = reach(false).and_then(|stream| {
+        errand.as_ref().map_or(Ok(()), errands::check)?;
+        ask(stream, &line)
+    });
+    Some(match sent {
+        Ok(Answer { ok: true, .. }) => {
+            if let Some(Errand::Remind { at, text }) = errand {
+                let _ = writeln!(std::io::stdout(), "{} {text}", clock::tell(at, now));
+            }
+            ExitCode::SUCCESS
+        }
         Ok(Answer { error, .. }) => {
             eprintln!("sidekick: {}", error.as_deref().unwrap_or("she refused"));
             ExitCode::from(2)
@@ -186,6 +238,12 @@ pub fn cli(args: &[String]) -> Option<ExitCode> {
             ExitCode::from(1)
         }
     })
+}
+
+/// Her reminders, as her file has them.
+fn list() -> ExitCode {
+    let _ = writeln!(std::io::stdout(), "{}", errands::list(clock::now()));
+    ExitCode::SUCCESS
 }
 
 /// Reads the arguments of a command. None if they ask for help.
@@ -228,7 +286,10 @@ fn parse(cmd: Command, args: &[String], stdin: &mut dyn Read) -> Result<Option<L
             line.text = Some(String::from_utf8_lossy(&text).into_owned());
         }
         (Command::Chat, ["new"]) => line.cmd = Command::NewChat,
-        (Command::Say | Command::Ask, words) => line.text = Some(words.join(" ")),
+        (
+            Command::Say | Command::Ask | Command::Remind | Command::Forget | Command::Focus,
+            words,
+        ) => line.text = Some(words.join(" ")),
         (Command::Unsay, [key]) => line.key = Some((*key).to_owned()),
         (Command::Unsay, _) => bail!("unsay needs one key"),
         (Command::Quiet, []) => {}
@@ -479,14 +540,19 @@ impl Ear {
     /// None if she is leaving.
     fn hear(&mut self, line: &[u8]) -> Option<Result<()>> {
         match self.understand(line, self.start.elapsed().as_secs_f64()) {
-            Ok(Some(request)) => self.post.send(request).then_some(Ok(())),
-            Ok(None) => Some(Ok(())),
+            Ok(requests) => {
+                requests.into_iter().all(|request| self.post.send(request)).then_some(Ok(()))
+            }
             Err(error) => Some(Err(error)),
         }
     }
 
-    fn understand(&mut self, line: &[u8], now: f64) -> Result<Option<Request>> {
+    /// What the line asks for. A coding agent's may also be news for her alone.
+    fn understand(&mut self, line: &[u8], now: f64) -> Result<Vec<Request>> {
         let line = serde_json::from_slice::<Line>(line)?.checked()?;
+        if line.cmd.verb().is_some() {
+            return Ok(vec![Request::Errand(line.errand(clock::now())?)]);
+        }
         let Line { cmd, text, from, key, seconds, mood, report } = line;
         if cmd == Command::Talk && !(self.chat && self.voice) {
             bail!("voice is off; the README tells how to switch it on");
@@ -494,10 +560,17 @@ impl Ear {
         if matches!(cmd, Command::Chat | Command::NewChat | Command::Ask) && !self.chat {
             bail!("chat is off; `chat = true` in her settings switches it on");
         }
-        Ok(Some(match cmd {
+        Ok(vec![match cmd {
             Command::Say => {
                 let mood = mood.unwrap_or_default();
-                Request::Say(Note { text: text.unwrap_or_default(), from, key, seconds, mood })
+                Request::Say(Note {
+                    text: text.unwrap_or_default(),
+                    from,
+                    key,
+                    seconds,
+                    mood,
+                    ..Note::default()
+                })
             }
             Command::Unsay => Request::Unsay(key.unwrap_or_default()),
             Command::Hide => Request::Hide,
@@ -509,11 +582,16 @@ impl Ear {
             Command::NewChat => Request::NewChat,
             Command::Ask => Request::Ask(text.unwrap_or_default()),
             Command::Talk => Request::Talk,
+            Command::Status => Request::Status,
             Command::Quit => Request::Quit,
+            Command::Remind | Command::Forget | Command::Focus => bail!("that is no errand"),
             Command::Agent => {
-                return report.map_or(Ok(None), |report| self.turns.report(report, now));
+                let report = report.context("report is missing")?;
+                let news = self.turns.report(report, now)?;
+                let agents = Request::Agents(self.turns.at_work(now));
+                return Ok(news.into_iter().chain([agents]).collect());
             }
-        }))
+        }])
     }
 }
 
@@ -565,7 +643,7 @@ mod tests {
     /// What she would do about these arguments, sent as a line.
     fn request(cmd: Command, args: &[&str], stdin: &str) -> Result<Request> {
         let line = serde_json::to_vec(&arguments(cmd, args, stdin)?.unwrap())?;
-        Ok(ear().understand(&line, 0.0)?.unwrap())
+        Ok(ear().understand(&line, 0.0)?.remove(0))
     }
 
     fn ear() -> Ear {
@@ -615,6 +693,7 @@ mod tests {
             key: Some("b".into()),
             seconds: Some(2.5),
             mood: Mood::Sad,
+            ..Note::default()
         };
         assert_eq!(request(Command::Say, &args, "").unwrap(), Request::Say(note));
         assert_eq!(request(Command::Say, &["-"], "a\nb\n").unwrap(), say("a\nb"));
@@ -640,6 +719,24 @@ mod tests {
         assert_eq!(request(Command::Hide, &[], "").unwrap(), Request::Hide);
         assert_eq!(request(Command::Show, &[], "").unwrap(), Request::Show);
         assert_eq!(request(Command::Quit, &[], "").unwrap(), Request::Quit);
+        assert_eq!(request(Command::Status, &[], "").unwrap(), Request::Status);
+    }
+
+    #[test]
+    fn errands_are_read_on_both_sides() {
+        let errand = |cmd, args: &[&str]| match request(cmd, args, "").unwrap() {
+            Request::Errand(errand) => errand,
+            other => panic!("{other:?}"),
+        };
+        let now = clock::now();
+        let Errand::Remind { at, text } = errand(Command::Remind, &["20m", "call", "Ram"]) else {
+            panic!()
+        };
+        assert!((now + 1200..now + 1210).contains(&at) && text == "call Ram");
+        assert_eq!(errand(Command::Forget, &["3"]), Errand::Forget(3));
+        assert_eq!(errand(Command::Focus, &["end"]), Errand::EndFocus);
+        let session = Errand::Focus { minutes: 25, on: String::new() };
+        assert_eq!(errand(Command::Focus, &[]), session);
     }
 
     #[test]
@@ -661,6 +758,11 @@ mod tests {
             (Command::Quiet, &["1", "2"]),
             (Command::Hide, &["now"]),
             (Command::Hide, &["--key", "x"]),
+            (Command::Remind, &["tea"]),
+            (Command::Remind, &["20m"]),
+            (Command::Forget, &[]),
+            (Command::Focus, &["300"]),
+            (Command::Status, &["now"]),
         ] {
             assert!(arguments(cmd, args, "").is_err(), "{cmd:?} {args:?}");
         }
@@ -673,7 +775,8 @@ mod tests {
     #[test]
     fn she_trusts_no_line() {
         let long = format!(r#"{{"cmd":"say","text":"{}\u0007"}}"#, "x".repeat(5000));
-        let Ok(Some(Request::Say(note))) = ear().understand(long.as_bytes(), 0.0) else { panic!() };
+        let heard = ear().understand(long.as_bytes(), 0.0).unwrap();
+        let [Request::Say(note)] = heard.as_slice() else { panic!() };
         assert_eq!(note.text.chars().count(), MAX_TEXT);
         let deep = "[".repeat(MAX_LINE);
         let deep_value = format!(r#"{{"x":{}"#, "[".repeat(MAX_LINE - 10));
@@ -690,6 +793,10 @@ mod tests {
             r#"{"cmd":"unsay","key":"\n"}"#,
             r#"{"cmd":"agent"}"#,
             r#"{"cmd":"locked"}"#,
+            r#"{"cmd":"remind"}"#,
+            r#"{"cmd":"remind","text":"soon tea"}"#,
+            r#"{"cmd":"focus","text":"9000"}"#,
+            r#"{"cmd":"forget","text":"all"}"#,
             &deep,
             &deep_value,
         ] {
@@ -817,7 +924,9 @@ mod tests {
                  \"session\":\"s 1\",\"folder\":\"{folder}\"}}}}"
             )
         );
-        let Ok(Some(Request::Say(note))) = ear().understand(text.as_bytes(), 0.0) else { panic!() };
+        let heard = ear().understand(text.as_bytes(), 0.0).unwrap();
+        let [Request::Say(note), Request::Agents(at_work)] = heard.as_slice() else { panic!() };
+        assert!(at_work.len() == 1 && at_work[0].waits);
         assert_eq!(note.key.as_deref(), Some("opencode:s 1"));
     }
 }

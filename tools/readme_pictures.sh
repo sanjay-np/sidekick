@@ -14,7 +14,7 @@ scene() { # NAME PREVIEW HEIGHT
   magick "work/preview-out/$2@1.5.png" -gravity East -crop 50%x100%+0+0 +repage \
     -gravity South -crop "x$3+0+0" +repage -strip "$out/$1.png"
 }
-scene bubble heading 450; scene menu menu 330; scene settings menu-settings 330; scene chat voice-speaking 600
+scene bubble heading 450; scene menu menu 490; scene settings menu-settings 330; scene chat voice-speaking 600
 
 # cut CLIP: all its frames, 400 x 420, standing on the same spot in all of them.
 cut() {

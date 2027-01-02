@@ -3,7 +3,7 @@ name = "sidekick"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.90"
-description = "A small companion who lives along the bottom of the screen"
+description = "A sidekick who lives along the bottom of the screen and works beside you"
 license = "MIT"
 
 [dependencies]

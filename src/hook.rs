@@ -1,4 +1,4 @@
-//! What coding agents tell her: `sidekick hook claude` and `sidekick hook opencode`.
+//! Activity reports from Codex, Claude Code and OpenCode.
 //!
 //! The agents run this command while they work, so it must never be in their way: it prints
 //! nothing, for they read what a hook prints, it always succeeds, for a hook that fails can stop
@@ -14,7 +14,7 @@ use std::time::Duration;
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::message::{Mood, Note, Request};
+use crate::message::{AtWork, Mood, Note, Request};
 use crate::{chat, control};
 
 /// The longest an agent has to wait for us.
@@ -26,6 +26,7 @@ const SESSIONS: usize = 32;
 #[serde(rename_all = "lowercase")]
 pub enum Agent {
     Claude,
+    Codex,
     OpenCode,
 }
 
@@ -33,6 +34,7 @@ impl Agent {
     fn name(self) -> &'static str {
         match self {
             Agent::Claude => "Claude",
+            Agent::Codex => "Codex",
             Agent::OpenCode => "OpenCode",
         }
     }
@@ -76,9 +78,10 @@ pub struct Report {
 pub fn run(args: &[String]) -> ExitCode {
     let read: fn(&mut dyn Read) -> Result<Option<Report>> = match args {
         [agent] if agent == "claude" => read_claude,
+        [agent] if agent == "codex" => read_codex,
         [agent] if agent == "opencode" => read_opencode,
         _ => {
-            eprintln!("sidekick: usage: sidekick hook claude|opencode");
+            eprintln!("sidekick: usage: sidekick hook claude|codex|opencode");
             // Not 2, as for other wrong commands: from a hook that would stop Claude.
             return ExitCode::from(1);
         }
@@ -113,6 +116,33 @@ fn read_claude(input: &mut dyn Read) -> Result<Option<Report>> {
         folder: folder_name(project.as_deref().unwrap_or(&input.cwd)),
         session: input.session_id,
         by: input.agent_id,
+    }))
+}
+
+/// Codex sends a permission request directly, without a later notification.
+fn read_codex(input: &mut dyn Read) -> Result<Option<Report>> {
+    #[derive(Deserialize)]
+    struct Input {
+        hook_event_name: String,
+        session_id: String,
+        cwd: String,
+    }
+    let Input { hook_event_name, session_id, cwd } = read_object(input)?;
+    let event = match hook_event_name.as_str() {
+        "UserPromptSubmit" => Event::Start,
+        "PermissionRequest" => Event::Needs,
+        "PostToolUse" => Event::Answered,
+        "Stop" => Event::Done,
+        "Interrupt" => Event::Stopped,
+        "SessionEnd" => Event::End,
+        _ => return Ok(None),
+    };
+    Ok(Some(Report {
+        agent: Agent::Codex,
+        event,
+        session: session_id,
+        by: None,
+        folder: folder_name(&cwd),
     }))
 }
 
@@ -198,6 +228,9 @@ struct Session {
     asking: Vec<Option<String>>,
     /// She has said so.
     told: bool,
+    folder: String,
+    /// When it was last heard of.
+    heard: f64,
 }
 
 /// Follows the agents' turns and decides what she says about them.
@@ -222,8 +255,18 @@ impl Turns {
         let known = self.sessions.iter().position(|old| old.agent == agent && old.id == id);
         let mut session = match known {
             Some(place) => self.sessions.remove(place),
-            None => Session { agent, id, began: None, asking: Vec::new(), told: false },
+            None => Session {
+                agent,
+                id,
+                began: None,
+                asking: Vec::new(),
+                told: false,
+                folder: String::new(),
+                heard: now,
+            },
         };
+        session.heard = now;
+        session.folder.clone_from(&folder);
         let key = control::name(&format!("{}:{}", agent.name().to_lowercase(), session.id));
         let say = |what: &str, seconds, mood| {
             let place = if folder.is_empty() { String::new() } else { format!(" in {folder}") };
@@ -233,6 +276,7 @@ impl Turns {
                 key: Some(key.clone()),
                 seconds,
                 mood,
+                ..Note::default()
             }))
         };
         let mut news = None;
@@ -283,6 +327,19 @@ impl Turns {
         }
         Ok(news.or_else(|| settled.then_some(Request::Unsay(key))))
     }
+
+    /// Who is in the middle of a turn, or waits for the user.
+    pub fn at_work(&self, now: f64) -> Vec<AtWork> {
+        let busy = self.sessions.iter().filter(|session| session.began.is_some() || session.told);
+        let tell = |session: &Session| AtWork {
+            agent: session.agent.name(),
+            folder: session.folder.clone(),
+            working: session.began.map(|began| now - began),
+            silent: now - session.heard,
+            waits: session.told,
+        };
+        busy.map(tell).collect()
+    }
 }
 
 #[cfg(test)]
@@ -325,6 +382,7 @@ mod tests {
                 _ if text.contains("error") => Mood::Sad,
                 _ => Mood::Plain,
             },
+            ..Note::default()
         }))
     }
 
@@ -425,6 +483,29 @@ mod tests {
     }
 
     #[test]
+    fn knows_who_is_at_work() {
+        let mut turns = turns();
+        assert!(turns.at_work(0.0).is_empty());
+        tell(&mut turns, Event::Start, "a", 0.0);
+        tell(&mut turns, Event::Asks, "b", 5.0);
+        let work = |working, silent, waits| AtWork {
+            agent: "Claude",
+            folder: "sidekick".into(),
+            working,
+            silent,
+            waits,
+        };
+        assert_eq!(turns.at_work(9.0), [work(Some(9.0), 9.0, false)], "most get their OK at once");
+        tell(&mut turns, Event::Needs, "b", 10.0);
+        tell(&mut turns, Event::Answered, "a", 11.0);
+        let both = [work(None, 2.0, true), work(Some(12.0), 1.0, false)];
+        assert_eq!(turns.at_work(12.0), both);
+        tell(&mut turns, Event::Answered, "b", 13.0);
+        tell(&mut turns, Event::Done, "a", 14.0);
+        assert!(turns.at_work(15.0).is_empty());
+    }
+
+    #[test]
     fn agents_are_told_apart() {
         let mut turns = turns();
         let report = |agent, event, folder: &str| Report {
@@ -443,6 +524,38 @@ mod tests {
         assert_eq!(note.key.as_deref(), Some("opencode:a"));
         let nobody = Report { session: String::new(), ..report(Agent::Claude, Event::Start, "x") };
         assert!(turns.report(nobody, 0.0).is_err());
+    }
+
+    #[test]
+    fn codex_reports_only_activity_and_clears_requests() {
+        let mut turns = turns();
+        let mut send = |event: &str, now| {
+            let input = serde_json::json!({
+                "hook_event_name": event, "session_id": "thread", "turn_id": "turn",
+                "cwd": "/private/sidekick/", "prompt": "secret", "tool_input": {"command": "secret"},
+                "tool_response": "secret", "last_assistant_message": "secret"
+            }).to_string();
+            let report = read_codex(&mut input.as_bytes()).unwrap()?;
+            assert_eq!(report.agent, Agent::Codex);
+            assert_eq!(report.folder, "sidekick");
+            assert!(!serde_json::to_string(&report).unwrap().contains("secret"));
+            turns.report(report, now).unwrap()
+        };
+        assert_eq!(send("UserPromptSubmit", 0.0), None);
+        let Some(Request::Say(note)) = send("PermissionRequest", 2.0) else { panic!() };
+        assert_eq!(note.text, "Codex needs your OK in sidekick");
+        let cleared = Some(Request::Unsay("codex:thread".into()));
+        assert_eq!(send("PostToolUse", 3.0), cleared);
+        assert_eq!(send("SubagentStop", 33.0), None);
+        let Some(Request::Say(note)) = send("Stop", 34.0) else { panic!() };
+        assert_eq!(note.text, "Codex has finished in sidekick");
+        assert_eq!(note.mood, Mood::Glad);
+        for end in ["Interrupt", "SessionEnd"] {
+            send("UserPromptSubmit", 40.0);
+            send("PermissionRequest", 41.0);
+            assert_eq!(send(end, 80.0), cleared);
+            assert_eq!(send("Stop", 81.0), None);
+        }
     }
 
     fn claude(fields: &str) -> Option<Event> {

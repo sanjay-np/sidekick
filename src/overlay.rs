@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use crate::config::{Activity, Replies};
 use crate::desktop::Sprite;
+use crate::errands::FOCUS;
 use crate::message::Note;
 use crate::pack::Rect;
 use crate::talk::Talk;
@@ -17,6 +18,10 @@ pub const HEARTS: f64 = 1.6;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Item {
     Talk,
+    TalkMode,
+    Status,
+    Remind,
+    Focus,
     Hide,
     Quiet,
     Smaller,
@@ -26,6 +31,7 @@ pub enum Item {
     Activity,
     Music,
     Attention,
+    Breaks,
     Aloud,
     Back,
 }
@@ -34,6 +40,10 @@ impl Item {
     pub fn name(self) -> &'static str {
         match self {
             Item::Talk => "talk",
+            Item::TalkMode => "talk_mode",
+            Item::Status => "status",
+            Item::Remind => "remind",
+            Item::Focus => "focus",
             Item::Hide => "hide",
             Item::Quiet => "quiet",
             Item::Smaller => "smaller",
@@ -43,6 +53,7 @@ impl Item {
             Item::Activity => "activity",
             Item::Music => "music",
             Item::Attention => "attention",
+            Item::Breaks => "breaks",
             Item::Aloud => "aloud",
             Item::Back => "back",
         }
@@ -56,6 +67,8 @@ pub struct Tuning {
     /// Whether she listens to music. None: she can't.
     pub music: Option<bool>,
     pub attention: bool,
+    /// Whether she suggests a break now and then.
+    pub breaks: bool,
     /// Which answers she reads aloud. None: she has no voice.
     pub aloud: Option<Replies>,
 }
@@ -71,6 +84,8 @@ pub struct Menu {
     pub hover: Option<Item>,
     /// She can be talked to.
     pub talk: bool,
+    /// Minutes left of a focus session: the item offers to end it.
+    pub focus: Option<i64>,
     /// Notes are being held: the item offers to end that.
     pub quiet: bool,
     /// Minutes she hides for, for the text of the item.
@@ -86,6 +101,7 @@ pub struct Menu {
 
 /// Everything there is to draw. Boxes and places are logical pixels in the area she may use.
 pub struct Scene<'a> {
+    pub colors: &'static Palette,
     pub area: (f64, f64),
     pub scale: f64,
     /// Her picture and its top left corner, already on whole device pixels.
@@ -150,15 +166,49 @@ const MENU_PAD: f64 = 6.0;
 const MENU_GAP: f64 = 8.0;
 
 const WHITE: Color = [255, 255, 255];
-const INK: Color = [48, 42, 54];
-const FAINT: Color = [190, 184, 196];
-const OUTLINE: Color = [205, 196, 208];
-const SHADE: Color = [60, 40, 70];
-const ROSE: Color = [190, 62, 104];
-const BLUSH: Color = [253, 230, 238];
 const PINK: Color = [255, 105, 150];
 const LILAC: Color = [138, 98, 230];
-const BUTTON: Color = [244, 241, 246];
+
+#[derive(PartialEq, Eq)]
+pub struct Palette {
+    panel: Color,
+    ink: Color,
+    grey: Color,
+    faint: Color,
+    outline: Color,
+    shade: Color,
+    rose: Color,
+    blush: Color,
+    button: Color,
+    field: Color,
+}
+
+pub static LIGHT: Palette = Palette {
+    panel: WHITE,
+    ink: [48, 42, 54],
+    grey: [122, 114, 130],
+    faint: [190, 184, 196],
+    outline: [205, 196, 208],
+    shade: [60, 40, 70],
+    rose: [190, 62, 104],
+    blush: [253, 230, 238],
+    button: [244, 241, 246],
+    field: [250, 248, 251],
+};
+
+pub static DARK: Palette = Palette {
+    panel: [41, 39, 46],
+    ink: [246, 242, 249],
+    grey: [204, 198, 213],
+    faint: [167, 160, 177],
+    outline: [96, 90, 105],
+    shade: [0, 0, 0],
+    rose: [255, 146, 184],
+    blush: [85, 52, 69],
+    button: [62, 58, 70],
+    field: [30, 28, 35],
+};
+
 const HEARTS_PER_SECOND: f64 = 30.0;
 /// Music goes on for hours, so its notes move in as few steps as her own pictures do.
 const TUNE_PER_SECOND: f64 = 12.0;
@@ -458,8 +508,9 @@ enum Side {
     Below,
 }
 
-/// A white box with a tail that points at her.
+/// A box with a tail that points at her.
 struct Frame {
+    colors: &'static Palette,
     scale: f64,
     area: (f64, f64),
     /// How far she reaches above, left and right of her head.
@@ -472,7 +523,14 @@ impl Frame {
     fn new(w: i32, h: i32, scene: &Scene) -> Frame {
         let shape = Shape::new(w, h, scene.scale);
         let place = Px { x: 0, y: 0, w, h };
-        Frame { scale: scene.scale, area: scene.area, reach: None, place, shape }
+        Frame {
+            colors: scene.colors,
+            scale: scene.scale,
+            area: scene.area,
+            reach: None,
+            place,
+            shape,
+        }
     }
 
     fn resize(&mut self, w: i32, h: i32) {
@@ -555,6 +613,7 @@ struct Bubble {
 
 impl Bubble {
     fn new(note: &Note, scene: &Scene, text: &mut Text) -> Bubble {
+        let colors = scene.colors;
         let scale = scene.scale;
         let px = |v: f64| (v * scale).round() as i32;
         let look = |size: f64, line: f64, color| Look {
@@ -565,14 +624,19 @@ impl Bubble {
         let beside = 2.0 * (MARGIN + PAD_X);
         let width = px(TEXT_WIDTH.min(scene.area.0 - beside).max(TEXT_SIZE));
         let from = note.from.as_deref().map(str::trim).filter(|from| !from.is_empty());
-        let heading = from.map(|from| text.draw(from, look(FROM_SIZE, FROM_LINE, ROSE), width, 1));
+        let heading =
+            from.map(|from| text.draw(from, look(FROM_SIZE, FROM_LINE, colors.rose), width, 1));
         let above = 2.0 * (MARGIN + PAD_Y) + from.map_or(0.0, |_| FROM_LINE);
         let lines = ((scene.area.1 - above) / TEXT_LINE).max(1.0) as usize;
-        let words =
-            text.draw(&note.text, look(TEXT_SIZE, TEXT_LINE, INK), width, lines.min(TEXT_LINES));
+        let words = text.draw(
+            &note.text,
+            look(TEXT_SIZE, TEXT_LINE, colors.ink),
+            width,
+            lines.min(TEXT_LINES),
+        );
         let badge = (scene.more > 0).then(|| {
             let count = format!("+{}", scene.more.min(99));
-            text.draw(&count, look(11.0, BADGE, WHITE), width, 1)
+            text.draw(&count, look(11.0, BADGE, colors.panel), width, 1)
         });
         let inner = words.width.max(heading.as_ref().map_or(0, |heading| heading.width));
         let w = (inner + 2 * px(PAD_X)).max(px(2.0 * CORNER + TAIL_WIDTH + 4.0));
@@ -592,7 +656,8 @@ impl Bubble {
 
     /// Whether this bubble is good for the scene, but for its place.
     fn shows(&self, note: &Note, scene: &Scene) -> bool {
-        (&self.text, &self.from, self.more) == (&note.text, &note.from, scene.more)
+        self.frame.colors == scene.colors
+            && (&self.text, &self.from, self.more) == (&note.text, &note.from, scene.more)
             && (self.frame.scale, self.frame.area) == (scene.scale, scene.area)
     }
 
@@ -611,7 +676,8 @@ impl Bubble {
         let px = |v: f64| (v * self.frame.scale).round() as i32;
         let w = self.frame.place.w;
         let mut canvas = Canvas::new(self.frame.shape.reach().grown(px(SHADOW + 2.0)));
-        canvas.panel(&self.frame.shape);
+        let colors = self.frame.colors;
+        canvas.panel(&self.frame.shape, colors);
         let mut y = px(PAD_Y);
         if let Some(heading) = &self.heading {
             canvas.write(heading, px(PAD_X), y);
@@ -624,8 +690,8 @@ impl Bubble {
         if let Some(count) = &self.badge {
             let (high, wide) = (px(BADGE), (count.width + px(10.0)).max(px(BADGE)));
             let badge = Px { x: w - wide + px(4.0), y: -px(6.0), w: wide, h: high };
-            canvas.pill(badge.grown(px(1.5)), high, WHITE);
-            canvas.pill(badge, high, ROSE);
+            canvas.pill(badge.grown(px(1.5)), high, colors.panel);
+            canvas.pill(badge, high, colors.rose);
             canvas.write(count, badge.x + (wide - count.width) / 2, badge.y);
         }
         canvas.part()
@@ -651,6 +717,7 @@ impl Line {
 }
 
 struct OpenMenu {
+    colors: &'static Palette,
     /// The menu as last drawn, without its hover.
     menu: Menu,
     scale: f64,
@@ -664,11 +731,22 @@ impl OpenMenu {
     fn new(menu: &Menu, scene: &Scene, text: &mut Text) -> OpenMenu {
         let scale = scene.scale;
         let px = |v: f64| (v * scale).round() as i32;
-        let (first, second) = (first_page(menu, scale, text), second_page(menu, scale, text));
+        let colors = scene.colors;
+        let (first, second) =
+            (first_page(menu, scale, text, colors), second_page(menu, scale, text, colors));
         let height = |lines: &[Line]| lines.len() as i32 * px(ROW) + 2 * px(MENU_PAD);
         // Both pages are as wide as the wider one, and end at the same height: so the pointer stays
         // on the menu when they change places.
-        let w = first.iter().chain(&second).map(|line| line.width(px)).fold(px(180.0), i32::max);
+        // Changing Talk mode also changes the value on the settings page. Reserve the longest
+        // label so the menu cannot jump to the other side of her when it changes.
+        let mut w =
+            first.iter().chain(&second).map(|line| line.width(px)).fold(px(180.0), i32::max);
+        for row in &second {
+            if let Line::Choice(Item::Aloud, label, _) = row {
+                let widest = menu_label(SPOKEN_LABEL, colors.rose, scale, text);
+                w = w.max(label.width + px(24.0) + widest.width);
+            }
+        }
         let (w, h) = (w + 2 * px(2.0 * MENU_PAD + 3.0), height(&first));
 
         let beside = Px::of(menu.beside, scale);
@@ -693,11 +771,12 @@ impl OpenMenu {
             first
         };
         let menu = Menu { hover: None, ..menu.clone() };
-        OpenMenu { menu, scale, area: scene.area, lines, place, drawn: None }
+        OpenMenu { menu, colors, scale, area: scene.area, lines, place, drawn: None }
     }
 
     fn shows(&self, menu: &Menu, scene: &Scene) -> bool {
-        (self.scale, self.area) == (scene.scale, scene.area)
+        self.colors == scene.colors
+            && (self.scale, self.area) == (scene.scale, scene.area)
             && self.menu == Menu { hover: None, ..menu.clone() }
     }
 
@@ -750,12 +829,13 @@ impl OpenMenu {
         let px = |v: f64| (v * self.scale).round() as i32;
         let shape = Shape::new(self.place.w, self.place.h, self.scale);
         let mut canvas = Canvas::new(shape.reach().grown(px(SHADOW + 2.0)));
-        canvas.panel(&shape);
+        let colors = self.colors;
+        canvas.panel(&shape, colors);
         for (row, line) in self.rows() {
             match line {
                 Line::Choice(item, label, value) => {
                     if hover == Some(*item) {
-                        canvas.pill(row, px(8.0), BLUSH);
+                        canvas.pill(row, px(8.0), colors.blush);
                     }
                     canvas.write(label, row.x + px(9.0), row.y);
                     if let Some(value) = value {
@@ -777,6 +857,7 @@ impl OpenMenu {
 
     fn paint_buttons(&self, canvas: &mut Canvas, buttons: [(Item, Px); 2], hover: Option<Item>) {
         let px = |v: f64| (v * self.scale).round() as i32;
+        let colors = self.colors;
         let radius = px(8.0);
         for (item, row) in buttons {
             // The sign is drawn on whole pixels, which no font promises: for that, the middle of
@@ -786,11 +867,11 @@ impl OpenMenu {
             let (w, h, long) = (even(30.0), even(24.0), even(9.0));
             let button = Px { x: row.x + (row.w - w) / 2, y: row.y + (row.h - h) / 2, w, h };
             let usable = self.usable(item);
-            let back = if hover == Some(item) { BLUSH } else { BUTTON };
+            let back = if hover == Some(item) { colors.blush } else { colors.button };
             if usable {
                 canvas.pill(button, radius, back);
             }
-            let ink = if usable { INK } else { FAINT };
+            let ink = if usable { colors.ink } else { colors.faint };
             let (x, y) = (button.x + (w - long) / 2, button.y + (h - thick) / 2);
             canvas.pill(Px { x, y, w: long, h: thick }, 0, ink);
             if item == Item::Larger {
@@ -801,13 +882,29 @@ impl OpenMenu {
     }
 }
 
-fn first_page(menu: &Menu, scale: f64, text: &mut Text) -> Vec<Line> {
-    let mut label = |label: &str| menu_label(label, INK, scale, text);
+fn first_page(menu: &Menu, scale: f64, text: &mut Text, colors: &Palette) -> Vec<Line> {
+    let mode = menu.tuning.aloud.map(|replies| {
+        let value = if replies == Replies::Always { "on" } else { "off" };
+        menu_label(value, colors.rose, scale, text)
+    });
+    let mut label = |label: &str| menu_label(label, colors.ink, scale, text);
     let quiet = if menu.quiet { "End do not disturb" } else { "Do not disturb for 1 hour" };
     let mut lines = Vec::new();
     if menu.talk {
         lines.push(Line::Choice(Item::Talk, label("Talk to me"), None));
+        if let Some(mode) = mode {
+            lines.push(Line::Choice(Item::TalkMode, label("Talk mode"), Some(mode)));
+        }
     }
+    lines.push(Line::Choice(Item::Status, label("What's going on?"), None));
+    if menu.talk {
+        lines.push(Line::Choice(Item::Remind, label("Remind me…"), None));
+    }
+    let focus = match menu.focus {
+        Some(left) => format!("End focus ({left} min left)"),
+        None => format!("Focus for {FOCUS} minutes"),
+    };
+    lines.push(Line::Choice(Item::Focus, label(&focus), None));
     lines.push(Line::Choice(Item::Hide, label(&hide_label(menu.hide_minutes)), None));
     lines.push(Line::Choice(Item::Quiet, label(quiet), None));
     lines.push(Line::Size(label("Size"), label(&format!("{:.0}", menu.height))));
@@ -816,7 +913,9 @@ fn first_page(menu: &Menu, scale: f64, text: &mut Text) -> Vec<Line> {
     lines
 }
 
-fn second_page(menu: &Menu, scale: f64, text: &mut Text) -> Vec<Line> {
+const SPOKEN_LABEL: &str = "if you spoke";
+
+fn second_page(menu: &Menu, scale: f64, text: &mut Text, colors: &Palette) -> Vec<Line> {
     let tuning = menu.tuning;
     let on = |on: bool| if on { "on" } else { "off" };
     let activity = match tuning.activity {
@@ -825,25 +924,26 @@ fn second_page(menu: &Menu, scale: f64, text: &mut Text) -> Vec<Line> {
         Activity::Lively => "lively",
     };
     let aloud = tuning.aloud.map(|replies| match replies {
-        Replies::Spoken => "if you spoke",
+        Replies::Spoken => SPOKEN_LABEL,
         Replies::Always => "always",
         Replies::Never => "never",
     });
     let rows = [
         (Item::Activity, "Activity", Some(activity)),
         (Item::Music, "Listen to music", tuning.music.map(on)),
+        (Item::Breaks, "Suggest breaks", Some(on(tuning.breaks))),
         (Item::Attention, "Ask for attention", Some(on(tuning.attention))),
         (Item::Aloud, "Read answers aloud", aloud),
     ];
     let mut lines = Vec::new();
     for (item, label, value) in rows {
         if let Some(value) = value {
-            let label = menu_label(label, INK, scale, text);
-            let value = menu_label(value, ROSE, scale, text);
+            let label = menu_label(label, colors.ink, scale, text);
+            let value = menu_label(value, colors.rose, scale, text);
             lines.push(Line::Choice(item, label, Some(value)));
         }
     }
-    lines.push(Line::Choice(Item::Back, menu_label("Back", INK, scale, text), None));
+    lines.push(Line::Choice(Item::Back, menu_label("Back", colors.ink, scale, text), None));
     lines
 }
 
@@ -1192,25 +1292,25 @@ impl Canvas {
         });
     }
 
-    /// A white shape with an outline and a hint of a shadow.
-    fn panel(&mut self, shape: &Shape) {
+    /// A panel with an outline and a hint of a shadow.
+    fn panel(&mut self, shape: &Shape, colors: &Palette) {
         let line = shape.unit.round().max(1.0);
         let (deep, drop) = (SHADOW as f32 * shape.unit, 1.5 * shape.unit);
         let place = shape.reach().grown(deep as i32 + 2);
-        // The core is done with the shadow, in white, and then left alone.
+        // The core is done with the shadow and then left alone.
         self.paint(place, |x, y| {
             if shape.is_core(x, y) {
-                return (WHITE, 1.0);
+                return (colors.panel, 1.0);
             }
             let far = (shape.distance(x, y - drop) / deep).clamp(0.0, 1.0);
-            (SHADE, 0.1 * (1.0 - far) * (1.0 - far))
+            (colors.shade, 0.1 * (1.0 - far) * (1.0 - far))
         });
         self.paint(place, |x, y| {
             if shape.is_core(x, y) {
-                return (WHITE, 0.0);
+                return (colors.panel, 0.0);
             }
             let distance = shape.distance(x, y);
-            (mix(OUTLINE, WHITE, cover(distance + line)), cover(distance))
+            (mix(colors.outline, colors.panel, cover(distance + line)), cover(distance))
         });
     }
 
@@ -1312,6 +1412,7 @@ mod tests {
         let head = Rect { x: x + 10.0, y: y + 5.0, w: 40.0, h: 40.0 };
         let her = (her, x, y);
         Scene {
+            colors: &LIGHT,
             area,
             scale,
             her,
@@ -1338,6 +1439,7 @@ mod tests {
             beside,
             hover: None,
             talk: true,
+            focus: None,
             quiet: false,
             hide_minutes: 60.0,
             height,
@@ -1351,7 +1453,8 @@ mod tests {
     const TUNING: Tuning = Tuning {
         activity: Activity::Normal,
         music: Some(true),
-        attention: true,
+        attention: false,
+        breaks: true,
         aloud: Some(Replies::Spoken),
     };
 
@@ -1602,6 +1705,25 @@ mod tests {
     }
 
     #[test]
+    fn talk_mode_is_available_only_with_voice_and_stays_under_the_pointer() {
+        let her = sprite(1.0);
+        let mut overlay = Overlay::default();
+        let mut show = |aloud| {
+            let mut scene = scene(&her, 400.0, 500.0, 1.0, AREA);
+            let tuning = Tuning { aloud, ..TUNING };
+            let menu = Menu { tuning, ..menu(scene.visible) };
+            scene.menu = Some(&menu);
+            overlay.draw(&scene);
+            overlay.item_boxes().into_iter().find(|(item, _)| *item == Item::TalkMode)
+        };
+        assert!(show(None).is_none());
+        let off = show(Some(Replies::Spoken));
+        assert!(off.is_some());
+        assert_eq!(show(Some(Replies::Always)), off);
+        assert_eq!(show(Some(Replies::Never)), off);
+    }
+
+    #[test]
     fn only_what_she_can_do_can_be_set() {
         let her = sprite(1.0);
         let mut overlay = blind();
@@ -1613,9 +1735,9 @@ mod tests {
             overlay.draw(&scene);
             overlay.item_boxes().into_iter().map(|(item, _)| item.name()).collect::<Vec<_>>()
         };
-        let all = ["activity", "music", "attention", "aloud", "back"];
+        let all = ["activity", "music", "breaks", "attention", "aloud", "back"];
         assert_eq!(names(Some(false), Some(Replies::Always)), all);
-        assert_eq!(names(None, None), ["activity", "attention", "back"]);
+        assert_eq!(names(None, None), ["activity", "breaks", "attention", "back"]);
     }
 
     #[test]
@@ -1798,13 +1920,49 @@ mod tests {
             talk.microphone();
             assert_eq!(draw(&talk), closed);
             talk.listen(Heard::Listening, 0.0);
-            assert_eq!(draw(&talk), [ROSE[2], ROSE[1], ROSE[0], 255]);
+            assert_eq!(draw(&talk), [LIGHT.rose[2], LIGHT.rose[1], LIGHT.rose[0], 255]);
             for _ in 0..2 * crate::talk::LEVELS {
                 talk.listen(Heard::Level(1.0), 0.0);
                 draw(&talk);
             }
             talk.listen(Heard::Thinking, 0.0);
             assert_eq!(draw(&talk), closed);
+        }
+    }
+
+    #[test]
+    fn open_panels_follow_the_desktop_without_moving_or_losing_scroll() {
+        let her = sprite(1.0);
+        let mut overlay = blind();
+        let mut scene = scene(&her, 400.0, 600.0, 1.0, AREA);
+        let menu = menu(scene.visible);
+        let settings = Menu { settings: true, ..menu.clone() };
+        let note = note("Hello");
+        let mut talk = Talk::default();
+        talk.ask("why?", 0.0);
+        talk.hear(1, Words::Piece("line\n".repeat(40)));
+        for (page, bubble, chat) in [
+            (Some(&menu), None, None),
+            (Some(&settings), None, None),
+            (None, Some(&note), None),
+            (None, None, Some((&talk, None))),
+        ] {
+            (scene.menu, scene.bubble, scene.talk) = (page, bubble, chat);
+            overlay.draw(&scene);
+            if chat.is_some() {
+                overlay.scroll(-5.0, 0.0);
+            }
+            let light = overlay.draw(&scene);
+            let places = |o: &Overlay| (o.item_boxes(), o.bubble_box(), o.chat_box());
+            let before = places(&overlay);
+            scene.colors = &DARK;
+            let dark = overlay.draw(&scene);
+            assert_eq!(places(&overlay), before);
+            let [r, g, b] = DARK.panel;
+            assert!(dark.sprite.pixels.as_chunks::<4>().0.contains(&[b, g, r, 255]));
+            assert!(Rc::ptr_eq(&overlay.draw(&scene).sprite, &dark.sprite));
+            scene.colors = &LIGHT;
+            assert!(overlay.draw(&scene).sprite == light.sprite);
         }
     }
 
@@ -1926,7 +2084,7 @@ mod tests {
             let menu = |hover, sizes| Show { menu: Some((hover, sizes)), ..Show::default() };
             // With room for the menu beside her: these two are in the README.
             let wide = (440.0, 340.0);
-            self.save("menu", wide, (96.0, 330.0), &menu(Some(Item::Hide), true));
+            self.save("menu", wide, (96.0, 330.0), &menu(Some(Item::Focus), true));
             self.save("menu-left", area, (330.0, 330.0), &menu(Some(Item::Larger), true));
             self.save("menu-off", area, (120.0, 330.0), &menu(None, false));
             let settings = Show { settings: true, ..menu(Some(Item::Music), true) };
@@ -2014,6 +2172,7 @@ mod tests {
                 beside: shot.visible.moved(at.0, at.1),
                 hover,
                 talk: true,
+                focus: (!sizes).then_some(12),
                 quiet: !sizes,
                 hide_minutes: 60.0,
                 height: 160.0,
@@ -2022,7 +2181,8 @@ mod tests {
                 tuning: TUNING,
                 settings: show.settings,
             });
-            let scene = Scene {
+            let mut scene = Scene {
+                colors: &LIGHT,
                 area,
                 scale,
                 her: (&shot.sprite, snap(at.0 + shot.x), snap(at.1 + shot.y)),
@@ -2036,11 +2196,13 @@ mod tests {
                 hearts: show.hearts,
                 tune: show.tune,
             };
-            let picture = Overlay::new("Google Sans".into()).draw(&scene);
+            let mut overlay = Overlay::new("Google Sans".into());
             let px = |v: f64| (v * scale).round() as i32;
             let (w, h) = (px(area.0), px(area.1));
             let mut both = image::RgbImage::new(2 * w as u32, h as u32);
-            for (side, back) in [(0, [128, 128, 128]), (1, [30, 30, 36])] {
+            for (side, back, colors) in [(0, [128, 128, 128], &LIGHT), (1, [30, 30, 36], &DARK)] {
+                scene.colors = colors;
+                let picture = overlay.draw(&scene);
                 let mut canvas = Canvas::new(Px { x: 0, y: 0, w, h });
                 canvas.paint(Px { x: 0, y: 0, w, h }, |_, _| (back, 1.0));
                 canvas.put(&picture.sprite, px(picture.x), px(picture.y));

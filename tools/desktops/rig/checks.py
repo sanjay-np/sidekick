@@ -507,7 +507,7 @@ def around_run():
         items = app.open_menu()
         shot = rig.shot()
         save("m-menu", shot)
-        assert set(items) == {"hide", "quiet", "smaller", "larger", "settings", "quit"}, f"items {list(items)}"
+        assert set(items) == {"status", "focus", "hide", "quiet", "smaller", "larger", "settings", "quit"}, f"items {list(items)}"
         for name, box in items.items():
             assert seen_in(box, shot, rig.empty) > 0.9, f"{name} at {box} is not drawn"
         rig.click(*middle(items["larger"]))
@@ -519,7 +519,7 @@ def around_run():
         page = app.mark()
         rig.click(*middle(items["settings"]))
         settings = app.wait(3, "her settings", page, event="menu", open=True)["items"]
-        assert {"activity", "attention", "back"} <= set(settings) and "quit" not in settings, f"settings {list(settings)}"
+        assert {"activity", "breaks", "attention", "back"} <= set(settings) and "quit" not in settings, f"settings {list(settings)}"
         time.sleep(0.3)
         shot = rig.shot()
         save("m-settings", shot)
@@ -1057,6 +1057,160 @@ def panel_run():
         panel.wait()
 
 
+def codex_run():
+    """Exercise the packaged Codex commands and the desktop together, without a model."""
+    app = App("--still", settings="agent_after_seconds = 0\n")
+    hooks = json.loads(Path("/repo/packaging/codex-hooks.json").read_text())["hooks"]
+    binary = Path.home() / ".local/bin/sidekick"
+    binary.parent.mkdir(parents=True, exist_ok=True)
+    binary.symlink_to(BIN)
+
+    def send(name):
+        command = hooks[name][0]["hooks"][0]["command"]
+        event = {"session_id": "thread-1", "cwd": "/private/report", "hook_event_name": name,
+                 "prompt": "secret", "tool_response": "secret", "last_assistant_message": "secret"}
+        done = subprocess.run(["sh", "-c", command], input=json.dumps(event), text=True,
+                              capture_output=True, timeout=2, check=True)
+        assert not done.stdout and not done.stderr
+
+    def codex():
+        app.start_line()
+        app.rest()
+        for end in ("Interrupt", "SessionEnd", "Stop"):
+            mark = app.mark()
+            send("UserPromptSubmit")
+            send("PermissionRequest")
+            app.wait(5, "the Codex request", mark, event="bubble", open=True,
+                     text="Codex needs your OK in report")
+            if end == "Stop":
+                send("PostToolUse")
+            else:
+                send(end)
+            app.wait(3, "the request to clear", mark, event="bubble", open=False)
+            if end == "Stop":
+                send(end)
+                app.wait(5, "the completion", mark, event="bubble", open=True,
+                         text="Codex has finished in report")
+            else:
+                app.rest()
+        assert all(word not in app.log.path.read_text() for word in ("secret", "private"))
+        return "approval, tool completion, interrupt, session exit and long-turn completion"
+
+    try:
+        check("codex", "Codex activity", codex)
+    finally:
+        app.stop()
+        binary.unlink()
+
+
+def errand_run():
+    """What she does for the user: reminders, focus sessions, and telling what is going on."""
+    rig.move(5, 5)
+    server, asked = pretend_opencode()
+    app = App("--nap-after", "600", settings='chat = true\nnight = "off"\n', env={"LANG": "C.UTF-8"})
+    bubble = lambda mark, what, seconds=12, **want: app.wait(seconds, what, mark, event="bubble", open=True, **want)
+    listed = lambda: tell("reminders")[1].stdout.strip()
+
+    def click_away(line):
+        mark = app.mark()
+        rig.click(*middle(line["box"]))
+        rig.move(5, 5)
+        app.wait(3, "the bubble to close", mark, event="bubble", open=False)
+
+    def e1():
+        app.start_line()
+        app.rest()
+        mark = app.mark()
+        tell("remind", "soon", "tea", code=2)
+        tell("forget", "7", code=1)
+        tell("remind", "20m", "call", "Ram")
+        assert tell("remind", "3s", "drink", "tea")[1].stdout.endswith("drink tea\n")
+        assert "drink tea" in listed() and "call Ram" in listed(), listed()
+        line = bubble(mark, "the reminder")
+        assert (line["from"], line["text"]) == ("Reminder", "drink tea"), str(line)
+        time.sleep(0.5)
+        save("e-reminder", rig.shot())
+        time.sleep(8)
+        assert not app.log.since(mark, event="bubble", open=False), "it went away unseen"
+        click_away(line)
+        assert listed() == listed() and "drink tea" not in listed() and "call Ram" in listed(), listed()
+        return "told in time, stays until it is clicked, and then it is done with"
+
+    def e2():
+        nonlocal app
+        tell("remind", "1s", "never", "seen")
+        bubble(app.mark() - 1, "the reminder", text="never seen")
+        assert app.stop() == 0
+        app = App("--still", settings="chat = true\n")
+        line = bubble(0, "the reminder after a restart")
+        assert line["text"] == "never seen" and "call Ram" in listed(), str(line)
+        click_away(line)
+        tell("forget", listed().split()[0])
+        assert listed() == "nothing to remember", listed()
+        return "one that nobody saw is told again after a restart"
+
+    def e3():
+        mark = app.mark()
+        tell("focus", "1", "the", "report")
+        tell("say", "--from", "make", "build finished")
+        time.sleep(3)
+        assert not app.log.since(mark, event="bubble", open=True), "a note came through"
+        tell("status")
+        line = bubble(mark, "what is going on")
+        assert line["text"].startswith("Focus on the report: 1 minute left") and "holding a note" in line["text"], str(line)
+        time.sleep(0.5)
+        save("e-status", rig.shot())
+        tell("focus", "end")
+        bubble(mark, "the note that was held", 20, text="build finished")
+        tell("focus", "end", code=1)
+        return "notes are held, she tells how things stand, and then tells them"
+
+    def e4():
+        app.wait(20, "the bubble to close", app.mark() - 1, event="bubble", open=False)
+        mark = app.mark()
+        tell("ask", "remind", "me", "of", "my", "tea")
+        app.wait(8, "the answer", mark, event="chat", open=True, turn="done")
+        time.sleep(0.4)
+        save("e-chat", rig.shot())
+        assert "drink tea" in listed(), listed()
+        count = len(asked.since(0, event="request", what="POST /api/session/ses_1/prompt"))
+        tell("ask", "Remind me in 30 minutes to stretch")
+        until(lambda: "stretch" in listed() or None, 3, "a plain wish to be granted")
+        assert len(asked.since(0, event="request", what="POST /api/session/ses_1/prompt")) == count, "the model was asked"
+        tell("chat")
+        line = bubble(mark, "the reminder", 15)
+        assert line["text"] == "drink tea", str(line)
+        click_away(line)
+        tell("forget", listed().split()[0])
+        assert listed() == "nothing to remember", listed()
+        return "an order in an answer is obeyed, a plain wish needs no model"
+
+    def e5():
+        nonlocal app
+        has("sitlaptop")
+        app.stop()
+        app = App(settings='night = "off"\nactivity = "calm"\n')
+        app.start_line()
+        mark = app.mark()
+        report = {"event": "start", "session": "ses_9", "folder": "/home/me/report"}
+        tell("hook", "opencode", stdin=json.dumps(report))
+        app.state("sitlaptop", 75, mark)
+        time.sleep(1)
+        save("e-works", rig.shot())
+        tell("status")
+        line = bubble(mark, "what is going on")
+        assert line["text"].startswith("OpenCode is at work in report"), str(line)
+        return "she takes her laptop while a coding agent works"
+
+    if check("e1", "a reminder", e1):
+        check("e2", "a reminder and a restart", e2)
+        check("e3", "a focus session", e3)
+        check("e4", "orders from the chat", e4)
+    check("e5", "working along", e5)
+    app.stop()
+    server.terminate()
+
+
 def pretend_opencode():
     asked = Lines(OUT / f"opencode-{App.count}.log")
     note = Path.home() / ".local/state/opencode/service.json"
@@ -1065,6 +1219,14 @@ def pretend_opencode():
                               stderr=open(OUT / "opencode.err", "w"))
     until(note.exists, 5, "the pretended OpenCode server")
     return server, asked
+
+
+def prompts(asked, mark=0):
+    """What the user asked, as the server got it."""
+    texts = [r["body"]["text"] for r in asked.since(mark, event="request") if r["what"].endswith("/prompt")]
+    # What goes on is told first, for the model alone.
+    assert all(text.startswith("[Now: ") for text in texts), str(texts)
+    return [text.split("]\n\n", 1)[1] for text in texts]
 
 
 def chat_run():
@@ -1077,7 +1239,7 @@ def chat_run():
         return [e["sym"] for e in rig.window.read()[mark:] if e["kind"] == "key"]
 
     def questions(mark=0):
-        return [r["body"]["text"] for r in asked.since(mark, event="request") if r["what"].endswith("/prompt")]
+        return prompts(asked, mark)
 
     def press(*presses, layout=0):
         if keyboard.group != layout:
@@ -1402,7 +1564,7 @@ def voice_run():
         chat(mark, "the question to end by itself", 15, ear="thinking")
         silent("pw-record", "the microphone to close")
         chat(mark, "her to speak", 25, speaking=True)
-        texts = [r["body"]["text"] for r in asked.since(0, event="request") if r["what"].endswith("/prompt")]
+        texts = prompts(asked)
         assert [plain(t) for t in texts] == ["what is the difference between a cat and a dog"], f"she heard {texts}"
         time.sleep(0.3)
         crop("w-speaking", rig.shot(), app.log.since(mark, event="chat")[-1]["box"], 60)
@@ -1425,6 +1587,51 @@ def voice_run():
         time.sleep(2.5)
         assert (sound / "speaker.raw").stat().st_mtime == before, "a typed question was answered aloud"
         return "a typed question is answered silently"
+
+    def talk_mode():
+        opened = (sound / "log").read_text().count("mic-open")
+        for enabled in (True, False):
+            mark = app.mark()
+            keyboard.tap("esc")
+            app.wait(3, "the chat to close", mark, event="chat", open=False)
+            items = app.open_menu()
+            rig.click(*middle(items["talk_mode"]))
+            app.wait(3, "Talk mode to change", mark, event="setting", name="talk_mode")
+            saved = json.loads((Path.home() / ".local/state/sidekick/voice_replies.json").read_text())
+            assert saved["chosen"] == ("always" if enabled else "spoken")
+            plays = lambda: (sound / "log").read_text().count("play-first")
+            before = plays()
+            rig.click(*middle(items["status"]))
+            bubble = app.wait(4, "the status bubble", mark, event="bubble", open=True)
+            assert bubble["text"] == "All quiet. Nothing needs you right now."
+            if enabled:
+                until(lambda: plays() > before, 8, "the status to be read aloud")
+                if "talk" in json.loads((Path(PACK) / "pack.json").read_text())["clips"]:
+                    app.state("talk", 3, mark)
+            else:
+                time.sleep(2)
+                assert plays() == before, "the status was spoken with Talk mode off"
+            rig.click(*middle(bubble["box"]))
+            app.wait(3, "the status to close", mark, event="bubble", open=False)
+            silent("pw-play", "dismissing the status to stop her voice")
+            items = app.open_menu()
+            rig.click(*middle(items["talk"]))
+            chat(mark, "the chat to reopen")
+            if enabled:
+                for word in ("first", "second"):
+                    mark = app.mark()
+                    before = (sound / "speaker.raw").stat().st_mtime_ns
+                    for key in word:
+                        keyboard.tap(key)
+                    keyboard.tap("enter")
+                    chat(mark, "her to read a typed reply", 20, speaking=True)
+                    until(lambda: app.log.since(mark, event="chat")[-1]["speaking"] is False,
+                          25, "her to finish speaking")
+                    assert (sound / "speaker.raw").stat().st_mtime_ns > before
+            else:
+                w2()
+        assert (sound / "log").read_text().count("mic-open") == opened
+        return "status and typed answers follow Talk mode without opening the microphone"
 
     def w3():
         for how in ("escape", "hide"):
@@ -1490,6 +1697,7 @@ def voice_run():
 
     if check("w", "a spoken question and a spoken answer", w):
         check("w2", "a typed question", w2)
+        check("w8", "Talk mode", talk_mode)
         check("w3", "closing the microphone", w3)
         check("w4", "stopping her voice", w4)
         check("w7", "a muted microphone", w7)
@@ -1525,7 +1733,7 @@ if check("0", "the rig itself", rig.self_check):
             return "shown, and it reserves its space"
         check("h", "a panel", smoke_panel)
     else:
-        for run in (main_run, around_run, idle_run, touch_run, finger_run, music_run, dance_run, alone_run, nap_run, panel_run, chat_run, voice_run):
+        for run in (main_run, around_run, idle_run, touch_run, finger_run, music_run, dance_run, alone_run, codex_run, errand_run, nap_run, panel_run, chat_run, voice_run):
             if os.environ.get("ONLY") in (None, "", run.__name__):
                 run()
 rig.proc.terminate()

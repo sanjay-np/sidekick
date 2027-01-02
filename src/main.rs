@@ -1,12 +1,15 @@
-//! Sidekick: a small companion who lives along the bottom of the screen.
+//! Sidekick: she lives along the bottom of the screen and works beside the user.
 
 mod alerts;
+mod appearance;
 mod brain;
 mod bus;
 mod chat;
+mod clock;
 mod config;
 mod control;
 mod desktop;
+mod errands;
 mod hook;
 mod idle;
 mod lock;
@@ -39,8 +42,9 @@ use brain::{Brain, Doing, Settings, State};
 use chat::Chat;
 use config::{Action, Activity, Config, MAX_HEIGHT, MIN_HEIGHT, Night, Replies};
 use desktop::{Button, Desktop, Event, Sprite, Watch};
+use errands::{Errand, Errands, FOCUS};
 use idle::Idle;
-use message::{Heard, Note, Post, Request, Words};
+use message::{AtWork, Heard, Note, Post, Rank, Request, Words};
 use overlay::{HEARTS, Hit, Item, Menu, Overlay, Scene, Spot, Tuning};
 use pack::{Art, Pack, Rect, Shot};
 use talk::{Ear, Talk, Turn, Wish};
@@ -66,6 +70,17 @@ const CHAT_LINE: f64 = 20.0;
 const MORNING: std::ops::Range<u32> = 5 * 60..11 * 60;
 /// Seconds between looks at the clock.
 const CLOCK: f64 = 30.0;
+/// While there is something to remember she looks at least so often: when the computer sleeps, her own
+/// sense of time does too.
+const MEMORY: f64 = 20.0;
+/// She works along with a coding agent once its turn has taken so many seconds, and no longer believes
+/// that it is at work when it hasn't been heard of for so many.
+const AGENT_WORKS: f64 = 5.0;
+const AGENT_LOST: f64 = 1800.0;
+/// Minutes before she suggests a break if that is switched on in the menu and never configured.
+const BREAK: f64 = 90.0;
+/// What the line says when she is to remind the user of something.
+const REMIND_ME: &str = "Remind me in 20 minutes to ";
 
 /// Reads her pictures at the right size. That needs tens of megabytes for a moment, which glibc
 /// would rather keep than give back.
@@ -317,21 +332,6 @@ fn tidy(value: f64) -> f64 {
     (value * 100.0).round() / 100.0
 }
 
-/// The minute of the day here, or None if the system can't tell.
-fn minute_of_day() -> Option<u32> {
-    let time = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
-    let time = libc::time_t::try_from(time).ok()?;
-    let mut local = std::mem::MaybeUninit::<libc::tm>::zeroed();
-    // SAFETY: both pointers are valid, and all zero is a valid `tm`.
-    let local = unsafe {
-        if libc::localtime_r(&time, local.as_mut_ptr()).is_null() {
-            return None;
-        }
-        local.assume_init()
-    };
-    u32::try_from(local.tm_hour * 60 + local.tm_min).ok()
-}
-
 fn live(config: &Config) -> Result<()> {
     let lock = if config.allow_multiple { None } else { Some(lock_session()?) };
     let pack = find_pack(config)?;
@@ -350,6 +350,7 @@ fn live(config: &Config) -> Result<()> {
         .ok()
     });
     lock::watch(post.clone());
+    appearance::watch(post.clone());
     let music = pack.listens().then(|| saved::get("music", config.music, |_| true));
     let mut players = Some((post.clone(), config.music_ignore.clone()));
     if music == Some(true)
@@ -398,7 +399,10 @@ fn live(config: &Config) -> Result<()> {
     });
     let activity = saved::get("activity", config.activity, |_| true);
     let attention_minutes = saved::get("attention", config.attention_minutes, |minutes| {
-        *minutes == 0.0 || *minutes == on_minutes(config.attention_minutes)
+        *minutes == 0.0 || *minutes == on_minutes(config.attention_minutes, ATTENTION)
+    });
+    let break_minutes = saved::get("breaks", config.break_minutes, |minutes| {
+        *minutes == 0.0 || *minutes == on_minutes(config.break_minutes, BREAK)
     });
     let settings = Settings {
         activity,
@@ -410,13 +414,14 @@ fn live(config: &Config) -> Result<()> {
         } else {
             config.hide_minutes * 60.0
         },
-        attention_seconds: attention_seconds(attention_minutes),
+        attention_seconds: or_never(attention_minutes),
     };
     let replies = saved::get("voice_replies", config.voice_replies, |_| true);
     let tuning = Tuning {
         activity,
         music,
         attention: attention_minutes > 0.0,
+        breaks: break_minutes > 0.0,
         aloud: voice.is_some().then_some(replies),
     };
     let start = Instant::now();
@@ -447,21 +452,29 @@ fn live(config: &Config) -> Result<()> {
         area: (width, height),
         art,
         brain,
+        colors: &overlay::LIGHT,
         overlay: Overlay::new(config.font.clone()),
         menu: None,
         menu_left: None,
         chat,
         talk: Talk::new(voice.is_some()),
+        reading_reply: false,
         voice,
         tuning,
         configured: Configured {
             activity: config.activity,
             music: config.music,
             attention_minutes: config.attention_minutes,
+            break_minutes: config.break_minutes,
             replies: config.voice_replies,
         },
         players,
         playing: false,
+        // A second Sidekick would tell everything twice.
+        errands: if lock.is_some() { Errands::usual() } else { Errands::default() },
+        agents: (0.0, Vec::new()),
+        break_seconds: or_never(break_minutes),
+        here: Some(0.0),
         pointed: None,
         keyboard: None,
         pressed: None,
@@ -492,6 +505,7 @@ struct Configured {
     activity: Activity,
     music: bool,
     attention_minutes: f64,
+    break_minutes: f64,
     replies: Replies,
 }
 
@@ -511,6 +525,7 @@ struct Life {
     area: (f64, f64),
     art: Art,
     brain: Brain,
+    colors: &'static overlay::Palette,
     overlay: Overlay,
     menu: Option<Menu>,
     /// When the pointer left everything while the menu was open.
@@ -518,6 +533,8 @@ struct Life {
     /// Her line to OpenCode, if she can be talked to, and the chat box.
     chat: Option<Chat>,
     talk: Talk,
+    /// The voice was given a bubble to read, possibly still preparing the first sentence.
+    reading_reply: bool,
     /// Her ears and her voice.
     voice: Option<Voice>,
     /// How she is set now, and what the config says.
@@ -526,6 +543,14 @@ struct Life {
     /// What it takes to follow the media players, until that begins, and whether one plays.
     players: Option<(Post, Vec<String>)>,
     playing: bool,
+    /// What she does for the user.
+    errands: Errands,
+    /// The coding agents that are in the middle of something, and when she heard so.
+    agents: (f64, Vec<AtWork>),
+    /// How long the user is at it before she suggests a break, and since when they are. None: they are
+    /// away.
+    break_seconds: f64,
+    here: Option<f64>,
     /// What the pointer is on in it.
     pointed: Option<Spot>,
     /// The keyboard is to be taken or given back.
@@ -563,6 +588,7 @@ impl Life {
                 return desktop.hide();
             }
             self.look_at_clock(desktop, now);
+            self.look_after(now);
             if self.menu_left.is_some_and(|left| now >= left + MENU_REST) {
                 self.close_menu(now);
             }
@@ -572,6 +598,7 @@ impl Life {
             }
             self.brain.converse(self.doing(), now);
             self.brain.advance(now);
+            self.read_reply();
             let mut next = self.brain.next_change(now);
             // Pointers may report a thousand times a second: that is no reason to draw as often.
             if now - drawn >= FRAME {
@@ -596,6 +623,7 @@ impl Life {
             if let Some(left) = self.menu_left {
                 next = next.min(left + MENU_REST);
             }
+            next = next.min(self.next_look(now));
             let wait = Duration::from_secs_f64((next - self.now()).clamp(0.0, 3600.0));
             for event in desktop.wait(wait)? {
                 if event == Event::Closed {
@@ -618,7 +646,7 @@ impl Life {
     fn look_at_clock(&mut self, desktop: &mut dyn Desktop, now: f64) {
         let Some(night) = self.night.filter(|_| now - self.clock >= CLOCK) else { return };
         self.clock = now;
-        let Some(minute) = minute_of_day() else { return };
+        let Some(minute) = clock::minute_of_day() else { return };
         let dark = night.contains(minute);
         if dark != self.dark {
             self.dark = dark;
@@ -632,11 +660,173 @@ impl Life {
         self.morning = morning;
     }
 
-    /// Her part in the conversation while the chat box is open.
+    /// Tells what is due, and works along while there is work.
+    fn look_after(&mut self, now: f64) {
+        let due = self.errands.due(clock::now());
+        self.join_in(now);
+        for note in due {
+            if note.key.as_deref() == Some("focus") {
+                // She has just said that it is time for one.
+                self.here = self.here.map(|_| now);
+            }
+            // The user wanted to be reminded: for that she comes back.
+            if note.rank == Rank::Wanted && !self.brain.is_quiet(now) {
+                self.brain.summon(now);
+            }
+            self.brain.say(note, now);
+        }
+        let Some(here) = self.here else { return };
+        let busy = self.errands.focus().is_some()
+            || self.brain.is_quiet(now)
+            || self.brain.state() == State::Hidden;
+        if now - here >= self.break_seconds && !busy {
+            self.here = Some(now);
+            let time = clock::span(now - here);
+            let text = format!("You've been at it for {time}. Stretch your legs for a moment?");
+            self.brain.say(Note { text, key: Some("break".into()), ..Note::default() }, now);
+        }
+    }
+
+    /// Lets her do as the user does: focus, or work while there is work.
+    fn join_in(&mut self, now: f64) {
+        let focused = self.errands.focus().is_some();
+        let heard = now - self.agents.0;
+        let works = |agent: &AtWork| {
+            let long = agent.working.is_some_and(|time| time + heard >= AGENT_WORKS);
+            long && !agent.waits && agent.silent + heard < AGENT_LOST
+        };
+        let works = self.agents.1.iter().any(works);
+        self.brain.focus(focused, now);
+        self.brain.work(focused || works, now);
+    }
+
+    /// When `look_after` may have something to do next.
+    fn next_look(&self, now: f64) -> f64 {
+        let mut next = f64::INFINITY;
+        if let Some(due) = self.errands.next() {
+            next = now + ((due - clock::now()).max(0) as f64).min(MEMORY);
+        }
+        for agent in &self.agents.1 {
+            let begins = agent.working.map_or(0.0, |time| self.agents.0 + AGENT_WORKS - time);
+            next = next.min(if begins > now { begins } else { now + MEMORY });
+        }
+        // Later, if something is in the way then.
+        let pause = self.here.map_or(f64::INFINITY, |here| here + self.break_seconds);
+        next.min(if pause > now { pause } else { now + MEMORY })
+    }
+
+    /// The user came back, or left.
+    fn here(&mut self, here: bool, now: f64) {
+        self.here = here.then(|| self.here.unwrap_or(now));
+        if !here {
+            self.brain.unsay("break", now);
+        }
+    }
+
+    fn run_errand(&mut self, errand: Errand, now: f64) -> Result<String> {
+        let done = self.errands.run(errand, clock::now())?;
+        self.join_in(now);
+        Ok(done)
+    }
+
+    /// The coding agents she still believes to be busy, with the seconds since their turn began.
+    fn busy_agents(&self, now: f64) -> impl Iterator<Item = (&AtWork, Option<f64>)> {
+        let heard = now - self.agents.0;
+        let there = self.agents.1.iter().filter(move |agent| agent.silent + heard < AGENT_LOST);
+        there.map(move |agent| (agent, agent.working.map(|time| time + heard)))
+    }
+
+    /// What is going on, for the user.
+    fn status(&self, now: f64) -> String {
+        let mut lines = Vec::new();
+        for (AtWork { agent, folder, waits, .. }, time) in self.busy_agents(now) {
+            let place = if folder.is_empty() { String::new() } else { format!(" in {folder}") };
+            match time {
+                _ if *waits => lines.insert(0, format!("{agent} is waiting for you{place}")),
+                Some(time) => {
+                    lines.push(format!("{agent} is at work{place}, for {}", clock::span(time)));
+                }
+                None => {}
+            }
+        }
+        lines.extend(self.errands.tell(clock::now()));
+        // Otherwise she tells them right away.
+        let held = self.errands.focus().is_some() || self.brain.is_quiet(now);
+        match self.brain.more() {
+            1 if held => lines.push("I'm holding a note for you".into()),
+            more if held && more > 0 => {
+                lines.push(format!("I'm holding {more} notes for you"));
+            }
+            _ => {}
+        }
+        if lines.is_empty() {
+            "All quiet. Nothing needs you right now.".into()
+        } else {
+            lines.join("\n")
+        }
+    }
+
+    /// The same for the model. It goes wherever the question goes: so without the names of folders.
+    fn scene(&self, now: f64) -> String {
+        let time = clock::now();
+        let mut scene = format!("Now: {}.", clock::tell_all(time));
+        if let Some(focus) = self.errands.focus() {
+            scene += &format!(" {}.", focus.tell(time));
+        }
+        let list: Vec<String> = self
+            .errands
+            .reminders()
+            .iter()
+            .map(|one| format!("{}: {}", one.number, one.tell(time)))
+            .collect();
+        let none = |list: &[String]| if list.is_empty() { "none".into() } else { list.join("; ") };
+        scene += &format!(" Reminders: {}.", none(&list));
+        let agents: Vec<String> = self
+            .busy_agents(now)
+            .filter_map(|(AtWork { agent, waits, .. }, time)| match time {
+                _ if *waits => Some(format!("{agent} waits for the user")),
+                time => time.map(|time| format!("{agent} has worked for {}", clock::span(time))),
+            })
+            .collect();
+        scene + &format!(" Coding agents at work: {}.", none(&agents))
+    }
+
+    fn tell_status(&mut self, now: f64) {
+        let (text, key) = (self.status(now), Some("status".into()));
+        self.brain.say(Note { text, key, rank: Rank::Asked, ..Note::default() }, now);
+    }
+
+    /// Wait for the bubble to appear. She may still be walking over, or the screen locked.
+    fn read_reply(&mut self) {
+        if self.tuning.aloud != Some(Replies::Always)
+            || !self.brain.bubble().is_some_and(|note| note.rank == Rank::Asked)
+        {
+            self.stop_reply();
+            return;
+        }
+        if let Some(voice) = &self.voice
+            && let Some(text) = self.brain.unread_reply()
+        {
+            voice.hush();
+            voice.say(text);
+            voice.end();
+            self.reading_reply = true;
+        }
+    }
+
+    fn stop_reply(&mut self) {
+        if std::mem::take(&mut self.reading_reply)
+            && let Some(voice) = &self.voice
+        {
+            voice.hush();
+        }
+    }
+
+    /// Her part in the conversation, including answers outside chat.
     fn doing(&self) -> Option<Doing> {
         let talk = &self.talk;
         match (talk.ear, talk.turn) {
-            _ if !talk.open => None,
+            _ if !talk.open => (self.reading_reply && talk.speaking).then_some(Doing::Speaks),
             (Ear::Opening | Ear::Open, _) => Some(Doing::Listens),
             _ if talk.speaking => Some(Doing::Speaks),
             (Ear::Thinking, _) | (_, Turn::Thinking) => Some(Doing::Thinks),
@@ -658,11 +848,15 @@ impl Life {
             Request::Show => self.brain.summon(now),
             Request::Quiet(seconds) => self.brain.quiet(seconds, now),
             Request::Locked(locked) => {
+                self.here(!locked, now);
                 self.brain.locked(locked, now);
                 self.close_menu(now);
                 if locked {
                     self.close_chat(now);
                 }
+            }
+            Request::DarkMode(dark) => {
+                self.colors = if dark { &overlay::DARK } else { &overlay::LIGHT };
             }
             Request::Music(playing) => {
                 self.playing = playing;
@@ -682,6 +876,22 @@ impl Life {
                 self.grant(wish, now);
             }
             Request::Words(number, words) => self.hear(number, words, now),
+            Request::Errand(errand) => {
+                // Whoever asked got their answer before it was tried.
+                if let Err(error) = self.run_errand(errand, now) {
+                    let text = format!("That didn't work: {error:#}");
+                    self.brain.say(Note { text, rank: Rank::Asked, ..Note::default() }, now);
+                }
+            }
+            Request::Status => {
+                self.close_chat(now);
+                self.brain.summon(now);
+                self.tell_status(now);
+            }
+            Request::Agents(agents) => {
+                self.agents = (now, agents);
+                self.join_in(now);
+            }
             Request::Talk => {
                 self.open_chat(now);
                 let wish = self.talk.microphone();
@@ -755,10 +965,14 @@ impl Life {
             }
             Event::Key(_) | Event::Scroll { .. } | Event::Unfinished => {}
             Event::Away => {
+                self.here(false, now);
                 self.brain.handle(event, false, now);
                 self.close_chat(now);
             }
-            Event::Back | Event::Closed => self.brain.handle(event, false, now),
+            Event::Back | Event::Closed => {
+                self.here(true, now);
+                self.brain.handle(event, false, now);
+            }
         }
         // Short states count too, even if no picture of them is drawn.
         self.note(now);
@@ -819,10 +1033,11 @@ impl Life {
             // Letting go somewhere else is a change of mind.
             Target::Around(hit) if self.overlay.hit(x, y) != Some(hit) => {}
             Target::Around(Hit::Bubble) => {
-                let answer =
-                    self.brain.bubble().is_some_and(|note| note.key.as_deref() == Some("chat"));
+                let key = self.brain.bubble().and_then(|note| note.key.clone());
+                let key = key.unwrap_or_default();
+                self.errands.seen(&key);
                 self.brain.dismiss(now);
-                if answer {
+                if key == "chat" {
                     self.open_chat(now);
                 }
             }
@@ -852,6 +1067,10 @@ impl Life {
             beside: shot.visible.moved(pose.x, pose.y),
             hover: None,
             talk: self.chat.is_some(),
+            focus: self.errands.focus().map(|focus| {
+                // As `clock::span` rounds it.
+                (focus.left(clock::now()) / 60.0).round().max(1.0) as i64
+            }),
             quiet: self.brain.is_quiet(now),
             hide_minutes: self.hide_minutes,
             height: self.wanted_height,
@@ -875,6 +1094,8 @@ impl Life {
             return;
         }
         self.close_menu(now);
+        // Stop a bubble before a new question can start the microphone or its own answer.
+        self.stop_reply();
         // Whoever wants to talk is here, and wants to see her.
         self.brain.summon(now);
         self.brain.handle(&Event::Back, false, now);
@@ -916,8 +1137,16 @@ impl Life {
                 if let Some(voice) = &self.voice {
                     voice.hush();
                 }
-                if let Some(chat) = &self.chat {
-                    chat.ask(number, &text);
+                if let Some(errand) = Errand::direct(&text, clock::now()) {
+                    let done = self.run_errand(errand, now);
+                    let done = done.unwrap_or_else(|error| format!("That didn't work: {error:#}"));
+                    if let Some(voice) = self.voice.as_ref().filter(|_| self.reads_aloud(number)) {
+                        voice.say(&done);
+                        voice.end();
+                    }
+                    self.talk.did_at_once(&done);
+                } else if let Some(chat) = &self.chat {
+                    chat.ask(number, &text, &self.scene(now));
                 }
             }
             Wish::Stop => {
@@ -949,17 +1178,40 @@ impl Life {
         }
     }
 
-    fn hear(&mut self, number: u64, words: Words, now: f64) {
+    /// Is the answer to this question to be read aloud? Only while the box is open: it shows who is
+    /// speaking, and how to stop it.
+    fn reads_aloud(&self, number: u64) -> bool {
         let aloud = match self.tuning.aloud {
             Some(Replies::Spoken) => self.talk.spoken,
             Some(Replies::Always) => true,
             Some(Replies::Never) | None => false,
         };
-        // Only while the box is open: it shows who is speaking, and how to stop it.
-        let aloud = aloud && self.talk.open && self.talk.awaits(number);
+        aloud && self.talk.open && self.talk.awaits(number)
+    }
+
+    fn hear(&mut self, number: u64, words: Words, now: f64) {
+        let aloud = self.reads_aloud(number);
+        if let Words::Order(verb, rest) = &words {
+            if self.talk.awaits(number) {
+                let time = clock::now();
+                let done =
+                    Errand::parse(verb, rest, time).and_then(|one| self.run_errand(one, now));
+                // Talk mode reads the confirmation too, even after a spoken introduction.
+                let news = self.tuning.aloud == Some(Replies::Always)
+                    || done.is_err()
+                    || self.talk.answer.trim().is_empty();
+                let done = done.unwrap_or_else(|error| format!("That didn't work: {error:#}"));
+                if let Some(voice) = self.voice.as_ref().filter(|_| aloud && news) {
+                    voice.say(&format!("{done}\n"));
+                }
+                self.talk.did(&done);
+            }
+            return;
+        }
         if let Some(voice) = self.voice.as_ref().filter(|_| aloud) {
             match &words {
                 Words::Piece(piece) => voice.say(piece),
+                Words::Order(..) => {}
                 Words::Done => voice.end(),
                 Words::Failed(why) => {
                     voice.say(why);
@@ -983,6 +1235,32 @@ impl Life {
                 self.close_menu(now);
                 self.open_chat(now);
             }
+            Item::Status => {
+                self.tell_status(now);
+                self.close_menu(now);
+            }
+            Item::Remind => {
+                self.close_menu(now);
+                self.open_chat(now);
+                self.talk.begin(REMIND_ME);
+            }
+            Item::Focus => {
+                // Before the menu closes, or she may begin to tell something that has to wait.
+                let on = self.errands.focus().is_none();
+                let errand = if on {
+                    Errand::Focus { minutes: FOCUS, on: String::new() }
+                } else {
+                    Errand::EndFocus
+                };
+                let text = match self.run_errand(errand, now) {
+                    Ok(_) if on => format!("{FOCUS} minutes, starting now. I'll hold your notes."),
+                    Ok(done) => format!("{done}."),
+                    Err(error) => format!("That didn't work: {error:#}"),
+                };
+                let key = Some("focus".into());
+                self.brain.say(Note { text, key, rank: Rank::Asked, ..Note::default() }, now);
+                self.close_menu(now);
+            }
             Item::Smaller | Item::Larger => {
                 if let Some(height) = next_size(self.wanted_height, item == Item::Larger) {
                     self.set_height(height, now);
@@ -1002,7 +1280,14 @@ impl Life {
                     (menu.settings, menu.hover) = (item == Item::Settings, None);
                 }
             }
-            Item::Activity | Item::Music | Item::Attention | Item::Aloud => self.tune(item, now),
+            Item::Activity
+            | Item::Music
+            | Item::Attention
+            | Item::Breaks
+            | Item::Aloud
+            | Item::TalkMode => {
+                self.tune(item, now);
+            }
             Item::Quit => self.quit = true,
         }
     }
@@ -1032,15 +1317,27 @@ impl Life {
             Item::Attention => {
                 tuning.attention = !tuning.attention;
                 let minutes =
-                    if tuning.attention { on_minutes(configured.attention_minutes) } else { 0.0 };
-                self.brain.set_attention(attention_seconds(minutes), now);
+                    on_if(tuning.attention, on_minutes(configured.attention_minutes, ATTENTION));
+                self.brain.set_attention(or_never(minutes), now);
                 saved::keep("attention", minutes, configured.attention_minutes)
             }
-            Item::Aloud => {
-                let next = match tuning.aloud {
-                    Some(Replies::Spoken) => Replies::Always,
-                    Some(Replies::Always) => Replies::Never,
-                    Some(Replies::Never) | None => Replies::Spoken,
+            Item::Breaks => {
+                tuning.breaks = !tuning.breaks;
+                let minutes = on_if(tuning.breaks, on_minutes(configured.break_minutes, BREAK));
+                self.break_seconds = or_never(minutes);
+                self.here = self.here.map(|_| now);
+                saved::keep("breaks", minutes, configured.break_minutes)
+            }
+            Item::TalkMode | Item::Aloud => {
+                let Some(current) = tuning.aloud else { return };
+                let next = if item == Item::TalkMode {
+                    current.toggle_talk_mode(configured.replies)
+                } else {
+                    match current {
+                        Replies::Spoken => Replies::Always,
+                        Replies::Always => Replies::Never,
+                        Replies::Never => Replies::Spoken,
+                    }
                 };
                 tuning.aloud = Some(next);
                 saved::keep("voice_replies", next, configured.replies)
@@ -1116,6 +1413,7 @@ impl Life {
         // Whole device pixels only: moving by less changes nothing.
         let snap = |v: f64| (v * self.art.scale()).round() / self.art.scale();
         let scene = Scene {
+            colors: self.colors,
             area: self.area,
             scale: self.art.scale(),
             her: (&shot.sprite, snap(pose.x + shot.x), snap(pose.y + shot.y)),
@@ -1148,13 +1446,17 @@ fn saved_height(configured: f64) -> f64 {
     saved::get("height", configured, |height| (MIN_HEIGHT..=MAX_HEIGHT).contains(height))
 }
 
-/// How long she does without attention once that is switched on.
-fn on_minutes(configured: f64) -> f64 {
-    if configured > 0.0 { configured } else { ATTENTION }
+/// How many minutes something takes once it is switched on.
+fn on_minutes(configured: f64, usual: f64) -> f64 {
+    if configured > 0.0 { configured } else { usual }
 }
 
-/// 0 minutes: she never asks.
-fn attention_seconds(minutes: f64) -> f64 {
+fn on_if(on: bool, minutes: f64) -> f64 {
+    if on { minutes } else { 0.0 }
+}
+
+/// 0 minutes: never.
+fn or_never(minutes: f64) -> f64 {
     if minutes > 0.0 { minutes * 60.0 } else { f64::INFINITY }
 }
 
@@ -1177,10 +1479,5 @@ mod tests {
         assert_eq!(next_size(170.0, false), Some(160.0));
         assert_eq!(next_size(100.0, false), None);
         assert_eq!(next_size(MAX_HEIGHT, true), None);
-    }
-
-    #[test]
-    fn the_clock_gives_a_minute_of_the_day() {
-        assert!(minute_of_day().unwrap() < 24 * 60);
     }
 }

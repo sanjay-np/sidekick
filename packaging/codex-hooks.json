@@ -1,0 +1,22 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      { "hooks": [{ "type": "command", "command": "\"$HOME/.local/bin/sidekick\" hook codex 2>/dev/null || true", "timeout": 2 }] }
+    ],
+    "PermissionRequest": [
+      { "hooks": [{ "type": "command", "command": "\"$HOME/.local/bin/sidekick\" hook codex 2>/dev/null || true", "timeout": 2 }] }
+    ],
+    "PostToolUse": [
+      { "hooks": [{ "type": "command", "command": "\"$HOME/.local/bin/sidekick\" hook codex 2>/dev/null || true", "timeout": 2 }] }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "\"$HOME/.local/bin/sidekick\" hook codex 2>/dev/null || true", "timeout": 2 }] }
+    ],
+    "Interrupt": [
+      { "hooks": [{ "type": "command", "command": "\"$HOME/.local/bin/sidekick\" hook codex 2>/dev/null || true", "timeout": 2 }] }
+    ],
+    "SessionEnd": [
+      { "hooks": [{ "type": "command", "command": "\"$HOME/.local/bin/sidekick\" hook codex 2>/dev/null || true", "timeout": 2 }] }
+    ]
+  }
+}

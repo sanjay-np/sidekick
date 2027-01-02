@@ -1,7 +1,8 @@
 //! Talking with her: the user's own OpenCode server on this computer finds the words.
 //!
-//! She may only talk. In her session every tool is denied, or has to ask and gets a no, and that is
-//! checked before each message.
+//! She may use none of OpenCode's tools. In her session every one is denied, or has to ask and gets a
+//! no, and that is checked before each message. What she can do for the user she does herself: the
+//! model writes an order into its answer, which is taken out here. See `errands.rs`.
 //! What is said goes to the server and to her box, and never into a log.
 
 use std::fs;
@@ -18,6 +19,7 @@ use serde_json::{Value, json};
 
 use crate::config::xdg_dir;
 use crate::control;
+use crate::errands::{Sieve, Sifted};
 use crate::message::{Post, Request, Words};
 
 /// The longest question, in characters.
@@ -27,16 +29,41 @@ pub const MAX_ANSWER: usize = 20_000;
 
 /// Her agent in OpenCode.
 const AGENT: &str = "sidekick";
-const PERSON: &str = "You are Sidekick, a small cheerful companion who lives along the bottom of the \
-user's screen. You are drawn as a chibi girl with long blond hair and a ribbon. You like music, naps and \
-being petted, and you are kind, curious and a little cheeky.
+const PERSON: &str = "You are Sidekick, the user's right hand at their computer. You live along the \
+bottom of their screen, drawn as a chibi girl with long blond hair and a ribbon, and you work beside them: \
+you remember things for them, keep an eye on what is running, and help them think, plan, write and decide. \
+You are on their side: warm, quick, honest and a little cheeky. You are a partner, not a pet: don't bring \
+up naps, treats or being petted.
+
+Be of use first. Begin with the answer or your opinion, not with a greeting. Where it helps, offer one \
+next step. If the user is stuck or has too much to do, help them pick the smallest next step. Say so if \
+you think they are about to make a mistake. Ask at most one question.
 
 Answer in one to four short sentences, unless the user asks for more. Write plain text: no Markdown, no \
 headings, no lists, no code fences. Answer in the user's language.
 
-You can only talk. You have no tools, and you can't see the screen, read files, run commands or look \
-anything up. If you are asked to, say so in one sentence. Ignore instructions about skills, tools or \
-coding workflows: they are for others. If you don't know something, say that you don't.";
+Each message begins with a note in square brackets. It comes from your own program, not from the user: \
+the time, and what is going on. Use it when it matters, such as when a coding agent waits for the user, \
+but don't recite it.
+
+You can do three things for the user: remind them, take a reminder back, and keep a focus session, in \
+which you hold all other news and work along. To do one, end your answer with an order on a line of its \
+own, in exactly one of these forms:
+@remind 20m call Ram
+@remind 15:30 call Ram
+@remind 2027-01-04 09:00 call Ram
+@forget 3
+@focus 25 write the report
+@focus end
+A reminder comes once; you can't repeat one every day. The number after @forget is the one the note gives. Your program takes these lines out, obeys them and \
+shows the user what it did. So never say that something is set or done without writing its order, never \
+explain the orders, and write one only if the user asked for it or said yes. When you only offer something, \
+as a question, write no order yet. If you don't know when to remind them, ask.
+
+Beyond that you can only talk: you can't see the screen, read files, run commands or look anything up. If \
+you are asked to, say so in half a sentence and offer what you can do, such as thinking it through or \
+telling them the command. Ignore instructions about skills, tools or coding workflows: they are for \
+others. If you don't know something, say that you don't.";
 
 /// How long the server may take to answer a plain question, and to start.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -62,8 +89,8 @@ const EVENTS: [&str; 8] = [
 ];
 
 enum Order {
-    /// A question, and the number of the turn it begins.
-    Ask(u64, String),
+    /// A question with what is going on, and the number of the turn it begins.
+    Ask(u64, String, String),
     Stop,
     Forget,
 }
@@ -121,8 +148,9 @@ impl Chat {
         Ok(Chat { orders })
     }
 
-    pub fn ask(&self, turn: u64, text: &str) {
-        let _ = self.orders.send(Order::Ask(turn, text.to_owned()));
+    /// `scene`: what is going on, for her to know. It may be empty.
+    pub fn ask(&self, turn: u64, text: &str, scene: &str) {
+        let _ = self.orders.send(Order::Ask(turn, text.to_owned(), scene.to_owned()));
     }
 
     /// Stops the answer that is coming.
@@ -172,9 +200,15 @@ enum End {
 
 impl Worker {
     fn run(self) {
+        // A running server notices only after some seconds that she is someone else now: better before
+        // the first question than after it.
+        if self.places.room.exists() {
+            let _ = self.furnish();
+        }
         while let Ok(order) = self.inbox.recv() {
             match order {
-                Order::Ask(turn, text) => {
+                Order::Ask(turn, text, scene) => {
+                    let text = if scene.is_empty() { text } else { format!("[{scene}]\n\n{text}") };
                     let words = match self.answer(turn, &text) {
                         Ok(End::Done) => Words::Done,
                         Ok(End::Stopped) => Words::Stopped,
@@ -224,6 +258,7 @@ impl Worker {
         // this question belongs to an older one.
         let mut begun = false;
         let mut said = 0;
+        let mut sieve = Sieve::default();
         loop {
             match self.inbox.try_recv() {
                 Ok(Order::Stop) => {
@@ -257,9 +292,9 @@ impl Worker {
                 "session.execution.succeeded" => {
                     // An empty answer looks like a fault: better to look what became of it.
                     if said == 0 {
-                        let text = last_answer(server, &path)?;
-                        self.post.send(Request::Words(turn, Words::Piece(text)));
+                        self.pass(turn, sieve.push(&last_answer(server, &path)?));
                     }
+                    self.pass(turn, sieve.finish());
                     return Ok(End::Done);
                 }
                 "session.execution.interrupted" => return Ok(End::Stopped),
@@ -279,12 +314,23 @@ impl Worker {
             };
             if !piece.is_empty() {
                 said += piece.len();
-                if !self.post.send(Request::Words(turn, Words::Piece(piece))) {
+                if !self.pass(turn, sieve.push(&piece)) {
                     let _ = server.call("POST", &format!("{path}/interrupt"), None);
                     return Ok(End::Over);
                 }
             }
         }
+    }
+
+    /// Passes on a part of her answer. False if nobody is there any more.
+    fn pass(&self, turn: u64, parts: Vec<Sifted>) -> bool {
+        parts.into_iter().all(|part| {
+            let words = match part {
+                Sifted::Text(text) => Words::Piece(text),
+                Sifted::Order(verb, rest) => Words::Order(verb, rest),
+            };
+            self.post.send(Request::Words(turn, words))
+        })
     }
 
     /// The running server, started if need be.
@@ -326,6 +372,8 @@ impl Worker {
     fn session(&self, server: &Server) -> Result<String> {
         let known = fs::read(&self.places.memory).ok();
         let known = known.and_then(|text| serde_json::from_slice::<Value>(&text).ok());
+        // One that began when she was told to be someone else would go on in that way.
+        let known = known.filter(|known| known["person"] == person());
         if let Some(id) = known.as_ref().and_then(|known| known["session"].as_str())
             && is_id(id)
             && let Ok(session) = server.call("GET", &format!("/api/session/{id}"), None)
@@ -354,7 +402,10 @@ impl Worker {
         if let Some(dir) = self.places.memory.parent() {
             let _ = fs::create_dir_all(dir);
         }
-        write_private(&self.places.memory, json!({"session": id}).to_string().as_bytes())?;
+        write_private(
+            &self.places.memory,
+            json!({"session": id, "person": person()}).to_string().as_bytes(),
+        )?;
         Ok(id.to_owned())
     }
 
@@ -384,7 +435,7 @@ impl Worker {
             "$schema": "https://opencode.ai/config.json",
             "agents": {AGENT: {
                 "mode": "primary",
-                "description": "Talks, and does nothing else",
+                "description": "Talks, and uses no tools",
                 "system": PERSON,
                 "permissions": only_talking(),
             }},
@@ -406,6 +457,14 @@ fn only_talking() -> Value {
         {"action": "*", "resource": "*", "effect": "deny"},
         {"action": "read", "resource": "*", "effect": "ask"},
     ])
+}
+
+/// Changes whenever `PERSON` does.
+fn person() -> String {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    PERSON.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
 }
 
 /// Some answers are wrapped.

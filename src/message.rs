@@ -7,6 +7,8 @@ use std::sync::mpsc::Sender;
 
 use serde::{Deserialize, Serialize};
 
+use crate::errands::Errand;
+
 /// Longest text a note keeps, in characters.
 pub const MAX_TEXT: usize = 400;
 /// Longest name of who sent it, and longest key.
@@ -22,6 +24,18 @@ pub enum Mood {
     Sad,
 }
 
+/// What a note may come through.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Rank {
+    /// It waits while the user focuses or doesn't want to be disturbed.
+    #[default]
+    Usual,
+    /// The user wants to hear it at its time: it comes through a focus session, and is never dropped.
+    Wanted,
+    /// The user has just asked for it: it comes at once.
+    Asked,
+}
+
 /// Something she tells the user in a bubble.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Note {
@@ -33,6 +47,7 @@ pub struct Note {
     /// How long to show it. None: as long as it takes to read. 0: until it is clicked away.
     pub seconds: Option<f64>,
     pub mood: Mood,
+    pub rank: Rank,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -46,6 +61,8 @@ pub enum Request {
     Quiet(Option<f64>),
     /// The screen was locked or unlocked.
     Locked(bool),
+    /// The desktop prefers dark colors.
+    DarkMode(bool),
     /// Music began to play, or no player plays any more.
     Music(bool),
     /// Open her chat box, or close it.
@@ -56,6 +73,12 @@ pub enum Request {
     NewChat,
     /// What comes of the question with this number.
     Words(u64, Words),
+    /// Something she is to do for the user.
+    Errand(Errand),
+    /// Tell what is going on.
+    Status,
+    /// Which coding agents are in the middle of something.
+    Agents(Vec<AtWork>),
     /// Listen to the user, or send what was said so far.
     Talk,
     /// What her ears and her voice are doing.
@@ -63,10 +86,25 @@ pub enum Request {
     Quit,
 }
 
+/// A coding agent in the middle of a turn.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AtWork {
+    pub agent: &'static str,
+    /// The name of the project's folder.
+    pub folder: String,
+    /// Seconds since the turn began, if it did, and since the agent was last heard of.
+    pub working: Option<f64>,
+    pub silent: f64,
+    /// It can't go on without the user.
+    pub waits: bool,
+}
+
 /// Her answer, as it comes.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Words {
     Piece(String),
+    /// In her answer she told herself to do something: the verb, and the rest. See `errands.rs`.
+    Order(String, String),
     Done,
     Stopped,
     /// Why there is none.

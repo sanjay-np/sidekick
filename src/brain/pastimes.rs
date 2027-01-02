@@ -27,8 +27,46 @@ impl Brain {
         }
     }
 
+    /// The user or a coding agent is at work, or not any more. She sits down and works along.
+    pub fn work(&mut self, on: bool, now: f64) {
+        if self.work == on {
+            return;
+        }
+        self.work = on;
+        self.noticed(now);
+        let stays = now + self.rng.between(WORK_ENDS.0, WORK_ENDS.1);
+        if !on {
+            self.seated = stays;
+            self.busy = self.busy.min(stays);
+        }
+        self.plan_big(now);
+        self.react(now);
+    }
+
+    /// Does she work along? Only if she has pictures of it.
+    pub(super) fn works(&self) -> bool {
+        self.work && !self.settings.still && self.owns(Clip::Sitlaptop)
+    }
+
+    /// Takes her laptop, and now and then a cup of tea in between.
+    fn take_work(&mut self, now: f64) {
+        let tired = self.last_pastime == Some(Clip::Sitlaptop) && self.owns(Clip::Sittea);
+        let (clip, (low, high)) = if tired && self.rng.chance(SIPS) {
+            (Clip::Sittea, SIP)
+        } else {
+            (Clip::Sitlaptop, STINT)
+        };
+        self.last_pastime = Some(clip);
+        self.play(clip, now);
+        self.busy = now + self.rng.between(low, high);
+    }
+
     /// Takes a book, a cup or a laptop, at most once each time she sits. True if she does.
     pub(super) fn busy_hands(&mut self, now: f64) -> bool {
+        if self.works() && !self.menu {
+            self.take_work(now);
+            return true;
+        }
         if self.menu || !std::mem::take(&mut self.idle_hands) {
             return false;
         }
@@ -96,6 +134,11 @@ impl Brain {
     }
 
     pub(super) fn plan_big(&mut self, now: f64) {
+        // With work to do she soon sits down.
+        if self.works() {
+            self.big_at = now + 1.0;
+            return;
+        }
         let (low, high) = match self.settings.activity {
             _ if self.night => (60.0, 180.0),
             Activity::Calm => (45.0, 120.0),
@@ -143,6 +186,7 @@ impl Brain {
             || self.away
             || self.locked
             || self.music.playing
+            || self.works()
             || self.press.is_some()
             || self.bubble.is_some();
         if not_now {
@@ -195,7 +239,7 @@ impl Brain {
         } else if now >= self.big_due() {
             self.plan_big(now);
             let sits = if self.night { 0.8 } else { 0.25 };
-            if self.rng.chance(sits) || !self.stroll(now) {
+            if self.works() || self.rng.chance(sits) || !self.stroll(now) {
                 self.sit(now);
             }
         } else if now >= self.habit_due() {

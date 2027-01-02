@@ -59,7 +59,7 @@ def check(name, agent="claude", stdin=GOOD, close=True, runtime=None, env=(), cl
 with tempfile.TemporaryDirectory() as folder:
     os.chmod(folder, 0o700)
     path = f"{folder}/sidekick-{os.getuid()}-a.sock"
-    for agent, text in (("claude", GOOD), ("opencode", PLUGIN)):
+    for agent, text in (("claude", GOOD), ("codex", GOOD), ("opencode", PLUGIN)):
         check(f"{agent}: nobody there", agent, text)
         check(f"{agent}: stdin stays open", agent, text, close=False)
         check(f"{agent}: stdin silent and open", agent, b"", close=False)
